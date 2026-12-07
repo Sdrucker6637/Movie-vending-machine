@@ -13,13 +13,51 @@
    comedic / character / plot / formal language, and the words
    that separate your raves from your pans.
    ========================================================= */
-import { mean, pearson, stdev } from "./util.js";
+import { mean, pearson, stdev, decadeOf } from "./util.js";
 import { groupStats, keyers, runtimeStats } from "./stats.js";
 
 export const FAMILIES = ["genre", "keyword", "director", "actor", "decade", "country", "language", "runtimeBucket"];
 
-// extraRated: [{ film-like row with rating }] - recommendation feedback,
-// counted as half-weight evidence.
+// Builds a film-like row from TMDB metadata so feedback can be counted as ratings.
+export function rowFromMeta(m, rating) {
+  return {
+    key: "tmdb:" + m.id, title: m.title, year: m.year, tmdbId: m.id, rating, liked: false, reviews: [], viewings: [],
+    decade: decadeOf(m.year), runtime: m.runtime, genres: m.genres || [], directors: m.directors || [], cast: m.cast || [],
+    countries: m.countries || [], language: m.languageName || m.language, keywords: (m.keywords || []).map((k) => k.name), meta: m
+  };
+}
+
+// Signals kept on this device that should shape the taste profile as well
+// as the synced ratings:
+//  - Hall of Fame films (favorites: film keys) count once more, at least a
+//    full star above your average - pinning a film says "more like this".
+//  - 👍/👎 on picks (feedback: { tmdbId: 1 | -1 }) count as half-weight
+//    ratings of your average +1★ / -1.5★.
+// Rows are marked `evidence` so they move affinities without being counted
+// as films you watched.
+export function localEvidence(lib, ctx) {
+  const c = ctx || {};
+  const mu = lib.mean ?? 3;
+  const out = [];
+  const byKey = lib.filmByKey || new Map(lib.films.map((f) => [f.key, f]));
+  const seen = new Set();
+  for (const k of c.favorites || []) {
+    // Older builds stored TMDB ids; accept both.
+    const f = byKey.get(k) || lib.films.find((x) => x.tmdbId && x.tmdbId === Number(k));
+    if (!f || seen.has(f.key)) continue;
+    seen.add(f.key);
+    out.push({ ...f, key: "fav:" + f.key, rating: Math.min(5, Math.max(f.rating ?? 0, mu + 1)), evidence: true, weight: 1, source: "favorite" });
+  }
+  for (const [id, v] of Object.entries(c.feedback || {})) {
+    if (!v) continue;
+    const m = c.meta && c.meta[id];
+    if (!m) continue;
+    out.push({ ...rowFromMeta(m, Math.max(0.5, Math.min(5, v > 0 ? mu + 1 : mu - 1.5))), evidence: true, weight: 0.5, source: "feedback" });
+  }
+  return out;
+}
+
+// extraRated: evidence rows from localEvidence().
 export function affinities(lib, opts) {
   const o = opts || {};
   const rated = lib.films.filter((f) => f.rating !== null);
@@ -199,10 +237,13 @@ function worstFor(lib, group, n) {
 
 export const MIN_RATED_FOR_PROFILE = 10;
 
-export function tasteProfile(lib) {
+// opts.extraRated: evidence rows (see localEvidence) so Hall of Fame and pick
+// feedback shift the profile as soon as they change.
+export function tasteProfile(lib, opts) {
+  const o = opts || {};
   const rated = lib.films.filter((f) => f.rating !== null);
   if (rated.length < MIN_RATED_FOR_PROFILE) return { enough: false, rated: rated.length, needed: MIN_RATED_FOR_PROFILE };
-  const aff = affinities(lib);
+  const aff = affinities(lib, { extraRated: o.extraRated || [] });
   const mu = aff.mean;
   const genresLoved = topAffinities(aff.genre, 3, 5, 1);
   const genresCold = topAffinities(aff.genre, 3, 4, -1);
@@ -300,6 +341,25 @@ export function tasteProfile(lib) {
     avgYear, lovedYear,
     examples: { genre: (g) => examplesFor(lib, g, 3) },
     stdOfRatings: stdev(rated.map((f) => f.rating)),
+    evidence: (o.extraRated || []).length,
     _ex3: ex3
+  };
+}
+
+// A plain-JSON copy of a taste profile: what is persisted (taste.json from
+// the sync job, and this device's last snapshot) so the profile can be shown
+// again without recomputing, and compared between versions.
+export function summarizeTaste(p) {
+  if (!p || !p.enough) return p ? { enough: false, rated: p.rated, needed: p.needed } : null;
+  const g = (x) => ({ key: x.key, label: x.label, avg: x.avg === null ? null : Math.round(x.avg * 100) / 100, rated: x.rated, count: x.count });
+  const pos = (a) => (a ? Math.round(a.position * 100) / 100 : null);
+  return {
+    enough: true, rated: p.rated, mean: Math.round(p.mean * 100) / 100, archetype: p.archetype,
+    genresLoved: p.genresLoved.map(g), genresCold: p.genresCold.map(g), subgenres: p.subgenres.map(g), themesCold: p.themesCold.map(g),
+    directors: p.directors.map(g), actors: p.actors.map(g), decades: p.decades.map(g), countries: p.countries.map(g),
+    axes: { emotionalComedic: pos(p.axes.emotionalComedic), characterPlot: pos(p.axes.characterPlot), experimental: pos(p.axes.experimental) },
+    notes: p.notes.map((n) => n.text),
+    words: (p.words.raves || []).slice(0, 8).map((w) => w.word),
+    evidence: p.evidence || 0
   };
 }

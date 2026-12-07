@@ -517,3 +517,9 @@ body.eggs-off .popcorn-stand, body.eggs-off .lucky { display: none; }
   .film-grain, .iris-intro { display: none; }
   .toon .boil { filter: none; animation: none; }
 }
+
+/* Director / Actor Discovery: person cards (same card, person first) */
+.role-tag { display: inline-block; vertical-align: middle; margin-left: 6px; padding: 2px 8px 1px; font-family: var(--font-type); font-size: 11px; letter-spacing: .06em; text-transform: uppercase; background: var(--mustard); border: 2px solid var(--ink); border-radius: 4px; }
+.person-bio { margin: 0 0 8px; font-size: 13px; line-height: 1.45; color: var(--ink-soft); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.person-start { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; margin: 0 0 4px; font-size: 14px; }
+.tp-fresh { margin-top: 4px; font-family: var(--font-type); font-size: 11.5px; color: var(--ink-soft); }

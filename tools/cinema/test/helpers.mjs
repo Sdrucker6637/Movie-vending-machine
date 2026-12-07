@@ -47,6 +47,7 @@ export function fakeTmdb(details, extra) {
     searchMovie: async (q) => { used++; const hits = Object.values(details).filter((d) => d.title.toLowerCase() === q.toLowerCase()); return { results: hits.map((d) => ({ id: d.id, title: d.title, original_title: d.title, release_date: d.release_date, vote_count: d.vote_count })) }; },
     recommendations: async (id) => { used++; return { results: (e.recs && e.recs[id] || []).map((x) => ({ id: x })) }; },
     personCredits: async (pid) => { used++; return e.people && e.people[pid] || { cast: [], crew: [] }; },
+    person: async (pid) => { used++; if (e.failPerson) throw new Error("TMDB 500 after retries"); const d = e.persons && e.persons[pid]; return d || { id: pid, name: "Person " + pid, known_for_department: null, movie_credits: e.people && e.people[pid] || { cast: [], crew: [] } }; },
     discover: async () => { used++; return { results: (e.discover || []).map((x) => ({ id: x })) }; }
   };
   return api;

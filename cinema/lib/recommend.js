@@ -14,18 +14,30 @@
    decade, country and language (see taste.js), plus a small
    quality prior from TMDB's vote average and a bonus when TMDB
    itself links it to films you rated highly. Feedback is
-   counted as extra rated films (like = your average + 1★,
-   dislike = your average - 1.5★).
+   counted as half-weight extra ratings (like = your average +
+   1★, dislike = your average - 1.5★); Hall of Fame films count
+   once more.
+
+   "Based on My Favorites" compares every candidate with your
+   actual favourite films (similarity.js) and picks a varied
+   list; Director / Actor Discovery recommend people
+   (discover.js). Lists remember what they showed on previous
+   days (fatigue.js) so they move on.
    ========================================================= */
-import { affinities } from "./taste.js";
+import { affinities, localEvidence, rowFromMeta } from "./taste.js";
 import { decadeOf, seededRandom, mean } from "./util.js";
 import { runtimeCategory } from "./stats.js";
+import { features, keywordIdf, similarity, describeShared } from "./similarity.js";
+import { discoverPeople } from "./discover.js";
+import { fatiguePenalty } from "./fatigue.js";
+
+export { rowFromMeta };
 
 export const MODES = [
-  { id: "favorites", name: "Based on My Favorites", blurb: "Close cousins of the films you rated highest." },
+  { id: "favorites", name: "Based on My Favorites", blurb: "Matched to the films you love most - your Hall of Fame, top ratings and likes - on themes, people, tone and style." },
   { id: "gems", name: "Hidden Gems", blurb: "Lesser-known films that fit your taste." },
-  { id: "directors", name: "Director Discovery", blurb: "Directors you haven't explored, introduced by their best match for you." },
-  { id: "actors", name: "Actor Discovery", blurb: "Films featuring actors you consistently enjoy." },
+  { id: "directors", name: "Director Discovery", blurb: "Directors you haven't explored much, whose films match your favourites' themes, genres and style." },
+  { id: "actors", name: "Actor Discovery", blurb: "Actors and actresses you haven't followed yet, whose filmographies overlap with the films you enjoy." },
   { id: "stretch", name: "Outside My Comfort Zone", blurb: "Genres you rarely watch, chosen through a thread that leads back to your taste." },
   { id: "random", name: "Random Discovery", blurb: "One reel pulled from the good stuff, at random." },
   { id: "classics", name: "Forgotten Classics", blurb: "Older films - before 1976 - you might appreciate." },
@@ -34,28 +46,11 @@ export const MODES = [
 
 const W = { genre: 0.9, keyword: 1.1, director: 1.3, actor: 0.8, decade: 0.35, country: 0.25, language: 0.25, runtimeBucket: 0.2 };
 
-// Builds a film-like row from TMDB metadata so feedback can be counted as ratings.
-export function rowFromMeta(m, rating) {
-  return {
-    key: "tmdb:" + m.id, title: m.title, year: m.year, tmdbId: m.id, rating, liked: false, reviews: [], viewings: [],
-    decade: decadeOf(m.year), runtime: m.runtime, genres: m.genres || [], directors: m.directors || [], cast: m.cast || [],
-    countries: m.countries || [], language: m.languageName || m.language, keywords: (m.keywords || []).map((k) => k.name), meta: m
-  };
-}
-
+// ctx: { favorites: [film keys], feedback: { tmdbId: ±1 }, meta }
 export function buildProfile(lib, ctx) {
   const c = ctx || {};
   const mu = lib.mean ?? 3;
-  const extra = [];
-  for (const [id, v] of Object.entries(c.feedback || {})) {
-    const m = c.meta && c.meta[id];
-    if (!m) continue;
-    extra.push(rowFromMeta(m, Math.max(0.5, Math.min(5, v > 0 ? mu + 1 : mu - 1.5))));
-  }
-  for (const id of c.favorites || []) {
-    const f = lib.films.find((x) => x.tmdbId === Number(id));
-    if (f && f.rating === null) extra.push({ ...f, rating: 5 });
-  }
+  const extra = localEvidence(lib, c);
   const aff = affinities(lib, { extraRated: extra });
   // Genre share of what you watch, for the comfort-zone mode.
   const genreCount = new Map();
@@ -64,7 +59,35 @@ export function buildProfile(lib, ctx) {
   const genreShare = new Map([...genreCount.entries()].map(([g, n]) => [g, n / total]));
   const directorSeen = new Map();
   for (const f of lib.films) for (const d of f.directors) directorSeen.set(d.id, (directorSeen.get(d.id) || 0) + 1);
-  return { aff, mean: mu, genreShare, directorSeen, lib };
+  return { aff, mean: mu, genreShare, directorSeen, lib, favorites: (c.favorites || []).slice(), evidence: extra.length };
+}
+
+// The films "Based on My Favorites" is built from, each with a weight:
+// Hall of Fame picks first, then films rated well above your average and
+// liked films, nudged towards what you watched recently (taste drifts).
+export function favouriteSeeds(lib, ctx) {
+  const c = ctx || {};
+  const mu = lib.mean ?? 3;
+  const hof = new Set(c.favorites || []);
+  const now = c.now ? Date.parse(c.now) : Date.now();
+  const seeds = [];
+  for (const f of lib.films) {
+    if (!f.meta) continue;
+    const inHof = hof.has(f.key) || (f.tmdbId && hof.has(f.tmdbId));
+    const strong = f.rating !== null && f.rating >= Math.max(4, mu + 0.5);
+    const liked = f.liked && f.rating !== null && f.rating >= mu;
+    if (!inHof && !strong && !liked) continue;
+    let w = inHof ? 1.6 : 0;
+    if (f.rating !== null) w += Math.max(0.2, f.rating - mu) * 0.8;
+    if (f.liked) w += 0.2;
+    if (f.lastDate) {
+      const days = Math.max(0, (now - Date.parse(f.lastDate)) / 86400000);
+      if (Number.isFinite(days)) w += 0.45 * Math.exp(-days / 365);
+    }
+    seeds.push({ film: f, weight: w, hof: !!inHof });
+  }
+  seeds.sort((a, b) => b.weight - a.weight || String(a.film.key).localeCompare(String(b.film.key)));
+  return seeds.slice(0, c.maxSeeds || 60);
 }
 
 function familyValues(m, fam) {
@@ -86,7 +109,7 @@ export function scoreCandidate(profile, m, sources) {
   let score = 0;
   for (const fam of Object.keys(W)) {
     const vals = familyValues(m, fam);
-    const known = vals.map((v) => ({ v, g: profile.aff[fam].get(v.key) })).filter((x) => x.g && x.g.rated > 0);
+    const known = vals.map((v) => ({ v, g: profile.aff[fam].get(v.key) })).filter((x) => x.g && (x.g.rated > 0 || x.g.evidence > 0));
     if (!known.length) continue;
     // Mean of known affinities, with a mild boost when several line up.
     const avg = mean(known.map((x) => x.g.delta));
@@ -151,6 +174,99 @@ export function explain(profile, cand, scored, mode) {
   return out;
 }
 
+/* ---------- Based on My Favorites ---------- */
+
+// Ranks pool items by how closely they resemble your favourite films, then
+// picks a varied list: each favourite can anchor at most two picks, one
+// film per director, and picks that repeat the genres/themes of earlier
+// picks are pushed down (maximal marginal relevance).
+function favouritesList(profile, pool, ctx, limit) {
+  const c = ctx || {};
+  const lib = profile.lib;
+  const seeds = favouriteSeeds(lib, { favorites: profile.favorites, now: c.now });
+  if (!seeds.length) return [];
+  const idf = keywordIdf([...lib.films.map((f) => f.meta), ...pool.map((x) => x.meta)]);
+  const seedF = seeds.map((s) => ({ ...s, f: features(s.film.meta) }));
+  const seedIds = new Set(seeds.map((s) => s.film.tmdbId));
+  const history = (c.history && c.history.favorites) || {};
+  const ranked = [];
+  for (const x of pool) {
+    // Keep the crowd's weakest films out of a "you'll love this" list.
+    if (x.bayes < 6.2) continue;
+    const fx = features(x.meta);
+    const hits = [];
+    for (const s of seedF) {
+      const sim = similarity(fx, s.f, idf);
+      if (sim.score > 0.12) hits.push({ seed: s, sim, v: sim.score * s.weight });
+    }
+    if (!hits.length) continue;
+    hits.sort((p, q) => q.v - p.v);
+    const fav = hits[0].v + 0.5 * (hits[1] ? hits[1].v : 0) + 0.25 * (hits[2] ? hits[2].v : 0);
+    const paired = x.sources.some((s) => s.type === "fav" && seedIds.has(s.from)) ? 0.15 : 0;
+    // Fatigue is proportional, so it works whatever the scale of the scores.
+    const total = (fav * 1.6 + paired + 0.35 * x.score) * (1 - Math.min(0.6, 0.6 * fatiguePenalty(history[x.id], c.today)));
+    ranked.push({ x, fx, hits, total });
+  }
+  ranked.sort((p, q) => q.total - p.total || p.x.id - q.x.id);
+  const top = ranked.slice(0, 200);
+  const chosen = [];
+  const anchorUse = new Map();
+  const dirUse = new Set();
+  // "Obvious" picks (same director or same series as the favourite behind
+  // them) are capped at a third of the list so themes and tone get a say.
+  const obvious = (r, h) => !!((h || r.hits[0]).sim.parts.directors.length || (h || r.hits[0]).sim.parts.collection);
+  // The favourite a pick is credited to: its closest one that hasn't
+  // already anchored two picks (and is still a reasonably close match).
+  const anchorIdx = (r) => r.hits.findIndex((h, i) => i < 3 && (anchorUse.get(h.seed.film.key) || 0) < 2 && h.v >= r.hits[0].v * 0.5);
+  const maxObvious = Math.max(1, Math.ceil(limit / 3));
+  let obviousUsed = 0;
+  while (chosen.length < limit && top.length) {
+    let best = -1, bestV = -Infinity;
+    for (let i = 0; i < top.length; i++) {
+      const r = top[i];
+      const ai = anchorIdx(r);
+      if (ai < 0) continue;
+      const d = r.x.meta.directors && r.x.meta.directors[0] ? r.x.meta.directors[0].id : null;
+      if (d !== null && dirUse.has(d)) continue;
+      if (obviousUsed >= maxObvious && obvious(r, r.hits[ai]) && top.some((o) => !obvious(o))) continue;
+      let redund = 0;
+      for (const ch of chosen) {
+        const gs = [...r.fx.genres].filter((g) => ch.fx.genres.has(g)).length / Math.max(1, Math.min(r.fx.genres.size, ch.fx.genres.size));
+        const ks = [...r.fx.keywords].filter((k) => ch.fx.keywords.has(k)).length / Math.max(1, Math.min(r.fx.keywords.size, ch.fx.keywords.size));
+        redund = Math.max(redund, 0.6 * gs + 0.4 * ks);
+      }
+      const v = r.total - 0.45 * redund * Math.max(0.5, r.total);
+      if (v > bestV) { bestV = v; best = i; }
+    }
+    if (best < 0) break;
+    const r = top.splice(best, 1)[0];
+    const ai = anchorIdx(r);
+    if (ai > 0) r.hits = [r.hits[ai], ...r.hits.filter((_, i) => i !== ai)];
+    const anchor = r.hits[0].seed.film.key;
+    anchorUse.set(anchor, (anchorUse.get(anchor) || 0) + 1);
+    const d = r.x.meta.directors && r.x.meta.directors[0] ? r.x.meta.directors[0].id : null;
+    if (d !== null) dirUse.add(d);
+    if (obvious(r)) obviousUsed++;
+    chosen.push(r);
+  }
+  return chosen.map((r) => ({ ...r.x, favScore: r.total, because: r.hits.slice(0, 3).map((h) => ({ key: h.seed.film.key, title: h.seed.film.title, rating: h.seed.film.rating, hof: h.seed.hof, sim: h.sim.score, shared: h.sim.parts })), reasons: favouriteReasons(profile, r) }));
+}
+
+function favouriteReasons(profile, r) {
+  const out = [];
+  const [h1, h2] = r.hits;
+  const name = (s) => `${s.film.title}${s.film.rating !== null ? ` (${fmtStar(s.film.rating)})` : ""}`;
+  const d1 = describeShared(h1.sim.parts);
+  out.push(`Because you ${h1.seed.hof ? "put" : "loved"} ${name(h1.seed)}${h1.seed.hof ? " in your Hall of Fame" : ""}${d1 ? `: it shares ${d1}.` : "."}`);
+  if (h2 && h2.seed.film.key !== h1.seed.film.key && h2.v > h1.v * 0.55) {
+    const d2 = describeShared(h2.sim.parts);
+    out.push(`Also close to ${name(h2.seed)}${d2 ? ` - ${d2}` : ""}.`);
+  }
+  const taste = explain(profile, r.x, r.x, "favorites").filter((t) => !/^TMDB pairs/.test(t) && !out.some((o) => o.includes(t.slice(0, 30))));
+  if (taste[0] && !/^A well-regarded/.test(taste[0])) out.push(taste[0]);
+  return out.slice(0, 3);
+}
+
 /* ---------- Modes ---------- */
 
 export function recommend(lib, candidates, meta, ctx) {
@@ -164,9 +280,11 @@ export function recommend(lib, candidates, meta, ctx) {
   const disliked = new Set(Object.entries(c.feedback || {}).filter(([, v]) => v < 0).map(([k]) => Number(k)));
 
   let pool = [];
+  const dupes = new Set();
   for (const cand of candidates || []) {
     const m = meta[cand.id];
-    if (!m || !m.title) continue;
+    if (!m || !m.title || dupes.has(cand.id)) continue;
+    dupes.add(cand.id);
     if (!c.includeWatched && watched.has(cand.id)) continue;
     if (!c.includeWatchlist && watchlist.has(cand.id)) continue;
     if (disliked.has(cand.id)) continue;
@@ -176,27 +294,17 @@ export function recommend(lib, candidates, meta, ctx) {
     pool.push({ id: cand.id, meta: m, sources: cand.sources || [], ...scored });
   }
 
+  if (mode === "favorites") return { profile, items: favouritesList(profile, pool, c, limit) };
+  if (mode === "directors" || mode === "actors") {
+    const role = mode === "directors" ? "director" : "actor";
+    const people = discoverPeople(lib, pool, profile, { ...c, limit }, role);
+    return { profile, people, items: people.map((p) => ({ ...p.intro, person: p, reasons: p.reasons })) };
+  }
+
   const has = (x, t) => x.sources.some((s) => s.type === t);
   const year = (x) => x.meta.year || 9999;
   switch (mode) {
-    case "favorites": pool = pool.filter((x) => has(x, "fav") || has(x, "director-more")); break;
     case "gems": pool = pool.filter((x) => (x.meta.voteCount || 0) >= 25 && (x.meta.voteCount || 0) <= 1500 && (x.meta.voteAverage || 0) >= 6.6); break;
-    case "actors": {
-      const loved = new Set([...profile.aff.actor.values()].filter((g) => g.rated >= 2 && g.delta > 0.1).map((g) => g.key));
-      pool = pool.filter((x) => (x.meta.cast || []).some((p) => (p.order === null || p.order < 8) && loved.has(p.id)));
-      break;
-    }
-    case "directors": {
-      pool = pool.filter((x) => (x.meta.directors || []).length && x.meta.directors.every((d) => (profile.directorSeen.get(d.id) || 0) === 0));
-      // One film per director - the best match introduces them.
-      const best = new Map();
-      for (const x of pool.sort((a, b) => b.score - a.score)) {
-        const d = x.meta.directors[0].id;
-        if (!best.has(d)) best.set(d, x);
-      }
-      pool = [...best.values()];
-      break;
-    }
     case "stretch": {
       pool = pool.filter((x) => {
         const gs = x.meta.genres || [];
@@ -210,12 +318,14 @@ export function recommend(lib, candidates, meta, ctx) {
     }
     case "classics": pool = pool.filter((x) => year(x) <= 1975 && (x.meta.voteCount || 0) >= 40); break;
     case "short": pool = pool.filter((x) => x.meta.runtime && x.meta.runtime < 100 && x.meta.runtime >= 40); break;
-    case "random": break;
-    case "all": break;
+    case "fav-sourced": pool = pool.filter((x) => has(x, "fav") || has(x, "director-more")); break;
     default: break;
   }
 
-  pool.sort((a, b) => b.score - a.score || (b.meta.voteCount || 0) - (a.meta.voteCount || 0));
+  // Lists move on from what they showed on earlier days.
+  const hist = (c.history && c.history[mode]) || null;
+  const rank = (x) => x.score - (hist ? fatiguePenalty(hist[x.id], c.today) : 0);
+  pool.sort((a, b) => rank(b) - rank(a) || (b.meta.voteCount || 0) - (a.meta.voteCount || 0) || a.id - b.id);
 
   if (mode === "random") {
     const rnd = seededRandom(c.seed || Date.now());

@@ -3,8 +3,27 @@
 import { buildLibrary } from "../../cinema/lib/stats.js";
 import { affinities } from "../../cinema/lib/taste.js";
 import { GENRE_IDS } from "../../cinema/lib/meta.js";
+import { recommend, buildProfile } from "../../cinema/lib/recommend.js";
 
-export async function gatherCandidates(tmdb, db, meta, log) {
+// Which favourites get fresh TMDB recommendations this run: the most recent
+// ones always, plus a slice of the rest that rotates every run, so over a
+// few runs every favourite seeds the pool (not the same top 30 forever).
+export function pickFavouriteSeeds(films, mu, now, n) {
+  const N = n || 30;
+  const favs = films.filter((f) => f.tmdbId && f.rating !== null && (f.rating >= Math.max(4, mu + 0.5) || (f.liked && f.rating >= mu)));
+  const recent = [...favs].sort((a, b) => String(b.lastDate || "").localeCompare(String(a.lastDate || "")) || b.rating - a.rating).slice(0, Math.ceil(N / 2));
+  const rest = favs.filter((f) => !recent.includes(f)).sort((a, b) => b.rating - a.rating || a.tmdbId - b.tmdbId);
+  const slots = N - recent.length;
+  if (rest.length <= slots) return [...recent, ...rest];
+  const run = Math.floor(Date.parse(now || new Date().toISOString()) / (3 * 86400000));
+  const start = (run * slots) % rest.length;
+  const rot = [];
+  for (let i = 0; i < slots; i++) rot.push(rest[(start + i) % rest.length]);
+  return [...recent, ...rot];
+}
+
+export async function gatherCandidates(tmdb, db, meta, log, opts) {
+  const o = opts || {};
   const lib = buildLibrary(db, meta);
   const aff = affinities(lib);
   const mu = lib.mean ?? 3;
@@ -17,12 +36,12 @@ export async function gatherCandidates(tmdb, db, meta, log) {
     if (!list.some((s) => JSON.stringify(s) === JSON.stringify(source))) list.push(source);
   };
   const people = { directors: {} };
-  const safe = async (label, fn) => { try { return await fn(); } catch (e) { log(`  ! ${label}: ${e.message}`); if (e.name === "TmdbBudgetExceeded" || /budget/.test(e.message)) throw e; return null; } };
+  let failures = 0;
+  const safe = async (label, fn) => { try { return await fn(); } catch (e) { failures++; log(`  ! ${label}: ${e.message}`); if (e.name === "TmdbBudgetExceeded" || /budget/.test(e.message)) throw e; return null; } };
 
-  // 1. Favourites: TMDB recommendations for your highest-rated films.
-  const favs = lib.films.filter((f) => f.tmdbId && f.rating !== null && (f.rating >= Math.max(4, mu + 0.5) || (f.liked && f.rating >= mu)))
-    .sort((a, b) => b.rating - a.rating || b.liked - a.liked || String(b.lastDate).localeCompare(String(a.lastDate)))
-    .slice(0, 30);
+  // 1. Favourites: TMDB recommendations for your favourite films (rotating).
+  const favs = pickFavouriteSeeds(lib.films, mu, o.now, 30);
+  const favIds = new Set(lib.films.filter((f) => f.tmdbId && f.rating !== null && (f.rating >= Math.max(4, mu + 0.5) || (f.liked && f.rating >= mu))).map((f) => f.tmdbId));
   for (const f of favs) {
     const r = await safe(`recommendations ${f.title}`, () => tmdb.recommendations(f.tmdbId));
     for (const m of (r && r.results) || []) add(m.id, { type: "fav", from: f.tmdbId });
@@ -83,5 +102,65 @@ export async function gatherCandidates(tmdb, db, meta, log) {
     for (const m of (r && r.results) || []) add(m.id, { type: "stretch", genre: g });
   }
 
-  return { candidates: [...found.entries()].map(([id, sources]) => ({ id, sources })), people, seeds: { favourites: favs.length, directors: dirs.length, actors: actors.length, genres: genres.map((g) => g.key), themes: themes.map((t) => t.key), stretch: rare } };
+  // 7. Keep earlier favourite-based candidates whose favourite still
+  // qualifies, so the rotation widens the pool instead of replacing it.
+  let retained = 0;
+  for (const c of o.previous || []) {
+    if (watched.has(c.id)) continue;
+    for (const s of c.sources || []) {
+      if (s.type !== "fav" || !favIds.has(s.from)) continue;
+      if (found.size >= (o.maxCandidates || 2000) && !found.has(c.id)) break;
+      const before = found.has(c.id) ? found.get(c.id).length : -1;
+      add(c.id, s);
+      if (before === -1) retained++;
+    }
+  }
+
+  return { failures, retained, candidates: [...found.entries()].map(([id, sources]) => ({ id, sources })), people, seeds: { favourites: favs.length, favouriteTitles: favs.map((f) => f.title), directors: dirs.length, actors: actors.length, genres: genres.map((g) => g.key), themes: themes.map((t) => t.key), stretch: rare } };
+}
+
+/* ---------- People for Director / Actor Discovery ---------- */
+
+function slimPerson(d, role, now) {
+  const mc = d.movie_credits || {};
+  const credits = role === "director"
+    ? (mc.crew || []).filter((c) => c.job === "Director")
+    : (mc.cast || []).filter((c) => (c.order ?? 99) <= 10);
+  const seen = new Set();
+  const filmography = credits.filter((c) => c.id && !seen.has(c.id) && seen.add(c.id))
+    .sort((a, b) => (b.vote_count || 0) - (a.vote_count || 0)).slice(0, 24)
+    .map((c) => ({ id: c.id, title: c.title, year: c.release_date ? Number(c.release_date.slice(0, 4)) : null, voteCount: c.vote_count || 0 }));
+  const bio = d.biography ? (d.biography.length > 600 ? d.biography.slice(0, 597).trimEnd() + "…" : d.biography) : null;
+  return { id: d.id, name: d.name, role, knownFor: d.known_for_department || null, bio, profile: d.profile_path || null, born: d.birthday ? Number(d.birthday.slice(0, 4)) : null, filmography, fetchedAt: now };
+}
+
+// Fetches photos, biographies and role-specific filmographies for the people
+// Director / Actor Discovery would suggest right now (the browser re-ranks
+// with this device's feedback, so a few extra are fetched). Cached for 30
+// days; a person who fails to load keeps their previous record.
+export async function gatherDiscoveryPeople(tmdb, db, meta, candidates, prev, now, log, opts) {
+  const o = opts || {};
+  const lib = buildLibrary(db, meta);
+  const profile = buildProfile(lib, { meta });
+  const out = { directors: {}, actors: {} };
+  let fetched = 0, failed = 0;
+  const nowMs = Date.parse(now);
+  for (const [mode, role, bucket] of [["directors", "director", "directors"], ["actors", "actor", "actors"]]) {
+    const { people } = recommend(lib, candidates, meta, { mode, profile, limit: o.perRole || 24 });
+    for (const p of people || []) {
+      const old = prev && prev[bucket] && prev[bucket][p.id];
+      if (old && old.role === role && nowMs - Date.parse(old.fetchedAt) < 30 * 86400000) { out[bucket][p.id] = old; continue; }
+      try {
+        const d = await tmdb.person(p.id);
+        if (d) { out[bucket][p.id] = slimPerson(d, role, now); fetched++; }
+        else if (old) out[bucket][p.id] = old;
+      } catch (e) {
+        failed++;
+        if (old) out[bucket][p.id] = old;
+        if (/budget/i.test(e.message)) break;
+      }
+    }
+  }
+  log(`  Discovery people: ${Object.keys(out.directors).length} directors, ${Object.keys(out.actors).length} actors (${fetched} fetched, ${failed} failed)`);
+  return { ...out, fetched, failed };
 }

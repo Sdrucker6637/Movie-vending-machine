@@ -100,12 +100,21 @@ export function groupStats(films, keysOf, baseMean, opts) {
   const k = opts && opts.k !== undefined ? opts.k : SHRINK_K;
   const groups = new Map();
   for (const f of films) {
+    // Extra evidence rows (Hall of Fame, pick feedback) carry `evidence: true`
+    // and an optional `weight`: they move the affinity but are not counted
+    // as films you watched.
+    const extra = !!f.evidence;
+    const w = f.weight === undefined ? 1 : f.weight;
     for (const g of keysOf(f) || []) {
       if (!g || g.key === null || g.key === undefined) continue;
-      if (!groups.has(g.key)) groups.set(g.key, { key: g.key, label: g.label, id: g.id, films: [], ratings: [] });
+      if (!groups.has(g.key)) groups.set(g.key, { key: g.key, label: g.label, id: g.id, films: [], ratings: [], wSum: 0, wN: 0, extra: 0 });
       const grp = groups.get(g.key);
-      grp.films.push(f.key);
-      if (f.rating !== null) grp.ratings.push(f.rating);
+      if (!extra) grp.films.push(f.key);
+      if (f.rating !== null && f.rating !== undefined) {
+        if (!extra) grp.ratings.push(f.rating); else grp.extra++;
+        grp.wSum += f.rating * w;
+        grp.wN += w;
+      }
     }
   }
   const mu = baseMean ?? 3;
@@ -115,9 +124,10 @@ export function groupStats(films, keysOf, baseMean, opts) {
     return {
       key: g.key, label: g.label, id: g.id, count: g.films.length, rated: n, films: g.films,
       avg: n ? sum / n : null,
-      shrunk: (sum + k * mu) / (n + k),
+      shrunk: (g.wSum + k * mu) / (g.wN + k),
       std: stdev(g.ratings),
-      delta: n ? (sum + k * mu) / (n + k) - mu : 0
+      delta: g.wN ? (g.wSum + k * mu) / (g.wN + k) - mu : 0,
+      evidence: g.extra
     };
   });
 }

@@ -1,46 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { emptyDb, applyRss } from "../../../cinema/lib/db.js";
-import { slimMovie } from "../../../cinema/lib/meta.js";
 import { buildLibrary, applyFilters, overview, genreStats, directorStats, actorStats, runtimeStats, timeStats, ratingDistribution, decadeStats, worldStats, rewatchStats, groupStats, keyers } from "../../../cinema/lib/stats.js";
 import { tasteProfile, affinities, reviewWords } from "../../../cinema/lib/taste.js";
 import { recommend, wildcard, MODES } from "../../../cinema/lib/recommend.js";
 import { evaluateAchievements, boothUnlocked } from "../../../cinema/lib/achievements.js";
-import { detail } from "./helpers.mjs";
 
-// Synthetic history: the viewer loves Director A's character dramas and
-// dislikes Director B's action films, even though B's films are more frequent.
-const NOW = "2025-06-01T00:00:00.000Z";
-const SPEC = [];
-for (let i = 0; i < 6; i++) SPEC.push({ id: 100 + i, title: `Drama ${i}`, year: 1970 + i * 3, genres: ["Drama"], directors: [[1, "Director A"]], cast: [[11, "Actor Warm"], [12 + i, `Extra ${i}`]], keywords: ["grief", "character study"], runtime: 130 + i, rating: i % 2 ? 4.5 : 5, review: "Moving and heartbreaking performances." });
-for (let i = 0; i < 10; i++) SPEC.push({ id: 200 + i, title: `Action ${i}`, year: 2005 + i, genres: ["Action"], directors: [[2, "Director B"]], cast: [[21, "Actor Loud"]], keywords: ["explosion", "heist"], runtime: 95 + i, rating: i % 3 ? 2 : 2.5, review: i < 4 ? "Boring plot, silly twist." : null });
-for (let i = 0; i < 4; i++) SPEC.push({ id: 300 + i, title: `Comedy ${i}`, year: 1995 + i, genres: ["Comedy"], directors: [[3, "Director C"]], cast: [[31, "Actor Funny"]], keywords: ["satire"], runtime: 85, rating: 3.5, countries: ["France"], lang: "fr", langName: "French" });
-
-export function fixture() {
-  const db = emptyDb("t", NOW);
-  const meta = {};
-  const items = SPEC.map((s, i) => {
-    meta[s.id] = slimMovie(detail(s.id, s), NOW);
-    return { guid: `letterboxd-review-${s.id}`, kind: "review", title: s.title, year: s.year, tmdbId: s.id, rating: s.rating, rewatch: false, liked: s.rating === 5, watchedDate: `2024-${String((i % 12) + 1).padStart(2, "0")}-0${(i % 9) + 1}`, publishedAt: `2024-${String((i % 12) + 1).padStart(2, "0")}-10T12:00:00Z`, postedHour: i === 0 ? 2 : 20, review: s.review || null };
-  });
-  // A rewatch of Drama 0.
-  items.push({ ...items[0], guid: "letterboxd-review-9999", rewatch: true, watchedDate: "2025-01-05", publishedAt: "2025-01-05T10:00:00Z", postedHour: 10 });
-  applyRss(db, items, NOW);
-  // Candidates
-  const cands = [
-    { id: 500, title: "Unseen A", year: 1978, genres: ["Drama"], directors: [[1, "Director A"]], cast: [[11, "Actor Warm"]], keywords: ["grief"], runtime: 120, va: 7.8, vc: 3000, src: [{ type: "fav", from: 100 }] },
-    { id: 501, title: "Unseen B", year: 2015, genres: ["Action"], directors: [[2, "Director B"]], cast: [[21, "Actor Loud"]], keywords: ["explosion"], runtime: 110, va: 7.8, vc: 3000, src: [{ type: "fav", from: 200 }] },
-    { id: 502, title: "New Director Drama", year: 1972, genres: ["Drama"], directors: [[7, "Director New"]], cast: [[11, "Actor Warm"]], keywords: ["character study", "grief"], runtime: 95, va: 7.4, vc: 600, src: [{ type: "gem" }, { type: "actor", person: 11, name: "Actor Warm" }] },
-    { id: 503, title: "A Western", year: 1956, genres: ["Western"], directors: [[1, "Director A"]], cast: [[40, "Cowboy"]], keywords: ["grief"], runtime: 90, va: 7.9, vc: 900, src: [{ type: "stretch" }, { type: "classic" }] },
-    { id: 504, title: "Already Seen", year: 1970, genres: ["Drama"], directors: [[1, "Director A"]], cast: [], keywords: [], runtime: 100, va: 8, vc: 100, src: [{ type: "fav", from: 100 }] },
-    { id: 505, title: "On Watchlist", year: 1980, genres: ["Drama"], directors: [[1, "Director A"]], cast: [], keywords: ["grief"], runtime: 100, va: 8, vc: 5000, src: [{ type: "fav", from: 100 }] }
-  ];
-  for (const c of cands) meta[c.id] = slimMovie(detail(c.id, c), NOW);
-  meta[504] = meta[100]; // "Already Seen" is Drama 0's id below
-  const candidates = cands.map((c) => ({ id: c.id === 504 ? 100 : c.id, sources: c.src }));
-  db.watchlist["on watchlist|1980"] = { key: "on watchlist|1980", title: "On Watchlist", year: 1980, tmdbId: 505 };
-  return { db, meta, candidates };
-}
+import { fixture, NOW, SPEC } from "./fixture-lib.mjs";
 
 test("overview counts real entries only", () => {
   const { db, meta } = fixture();
@@ -143,13 +108,14 @@ test("recommendations: never watched, never watchlisted, explained with real tit
   assert.ok(!ids.includes(100), "watched film excluded");
   assert.ok(!ids.includes(505), "watchlist film excluded");
   assert.equal(ids[0], 500, "Director A's unseen film ranks first");
-  assert.ok(ids.indexOf(501) > ids.indexOf(500));
+  assert.ok(!ids.includes(501) || ids.indexOf(501) > ids.indexOf(500), "an action film you'd dislike never outranks Director A's");
   assert.ok(items[0].reasons.some((r) => /Director A/.test(r) && /Drama \d \(5★\)|Drama \d \(4\.5★\)/.test(r)));
-  assert.ok(items[0].predicted > items[items.length - 1].predicted);
-  const withWl = recommend(lib, candidates, meta, { mode: "favorites", watchlistIds: [505], includeWatchlist: true }).items.map((x) => x.id);
-  assert.ok(withWl.includes(505));
-  const withSeen = recommend(lib, candidates, meta, { mode: "favorites", includeWatched: true }).items.map((x) => x.id);
-  assert.ok(withSeen.includes(100));
+  assert.ok(items[0].favScore >= items[items.length - 1].favScore, "ranked by closeness to your favourites");
+  // The toggles, isolated from the one-film-per-director variety rule.
+  const only = (id) => candidates.filter((c) => c.id === id);
+  assert.deepEqual(recommend(lib, only(505), meta, { mode: "favorites", watchlistIds: [505] }).items.map((x) => x.id), []);
+  assert.deepEqual(recommend(lib, only(505), meta, { mode: "favorites", watchlistIds: [505], includeWatchlist: true }).items.map((x) => x.id), [505]);
+  assert.deepEqual(recommend(lib, only(100), meta, { mode: "all", includeWatched: true }).items.map((x) => x.id), [100]);
 });
 
 test("recommendation modes filter correctly", () => {
@@ -157,8 +123,8 @@ test("recommendation modes filter correctly", () => {
   const lib = buildLibrary(db, meta);
   const run = (mode, extra) => recommend(lib, candidates, meta, { mode, ...(extra || {}) }).items.map((x) => x.id);
   assert.deepEqual(run("directors"), [502], "only directors with no watched films");
-  assert.ok(run("actors").includes(502) && run("actors").includes(500));
-  assert.ok(!run("actors").includes(501), "Actor Loud isn't enjoyed");
+  const actorIds = recommend(lib, candidates, meta, { mode: "actors" }).people.map((p) => p.id);
+  assert.ok(!actorIds.includes(11) && !actorIds.includes(21), "actors you've already followed aren't 'discoveries'");
   assert.deepEqual(run("classics").sort(), [502, 503], "released 1975 or earlier");
   assert.ok(run("short").every((id) => meta[id].runtime < 100));
   assert.deepEqual(run("stretch"), [503], "Western: rare genre with a thread (Director A)");

@@ -61,6 +61,7 @@ export function createTmdb(opts) {
     searchMovie: (query, year) => get("/search/movie", { query, year: year || undefined, include_adult: "false", language: "en-US" }),
     recommendations: (id) => get(`/movie/${id}/recommendations`, { page: 1, language: "en-US" }),
     personCredits: (id) => get(`/person/${id}/movie_credits`, { language: "en-US" }),
+    person: (id) => get(`/person/${id}`, { append_to_response: "movie_credits", language: "en-US" }),
     discover: (params) => get("/discover/movie", { include_adult: "false", language: "en-US", ...params })
   };
 }

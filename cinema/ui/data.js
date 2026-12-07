@@ -12,6 +12,7 @@ const LS = {
   eggs: "cinema-eggs-off",
   seenAch: "cinema-seen-achievements",
   filters: "cinema-filters",
+  pickHistory: "cinema-pick-history",
   machineSlots: "movie-machine-slots",
   machineWatched: "watched-movies"
 };
@@ -62,10 +63,17 @@ export async function loadData(bust) {
   const cfg = await loadConfig();
   const status = await getFile(cfg, "status.json", bust);
   if (!status) return { cfg, connected: false };
-  const [db, meta, candidates, people] = await Promise.all([
-    getFile(cfg, "db.json", bust), getFile(cfg, "meta.json", bust), getFile(cfg, "candidates.json", bust), getFile(cfg, "people.json", bust)
+  const [db, meta, candidates, people, taste] = await Promise.all([
+    getFile(cfg, "db.json", bust), getFile(cfg, "meta.json", bust), getFile(cfg, "candidates.json", bust), getFile(cfg, "people.json", bust),
+    getFile(cfg, "taste.json", bust).catch(() => null)
   ]);
-  return { cfg, connected: true, status, db: db || null, meta: meta || {}, candidates: (candidates && candidates.candidates) || [], candidatesInfo: candidates || {}, people: people || { directors: {} } };
+  return { cfg, connected: true, status, db: db || null, meta: meta || {}, candidates: (candidates && candidates.candidates) || [], candidatesInfo: candidates || {}, people: people || { directors: {} }, taste: taste || null };
+}
+
+// Just status.json, uncached - a cheap "has the sync job run since?" check.
+export async function fetchStatus() {
+  const cfg = await loadConfig();
+  return getFile(cfg, "status.json", true);
 }
 
 /* ---------- GitHub actions (optional token) ---------- */
@@ -112,22 +120,35 @@ export async function uploadImport(cfg, bundleJson) {
 
 /* ---------- Local lists ---------- */
 
+// Anything that changes a signal the taste profile or picks depend on
+// tells its listeners, so the open view can recalculate without a reload.
+const listeners = new Set();
+export function onLocalChange(fn) { listeners.add(fn); return () => listeners.delete(fn); }
+function changed(kind) { for (const fn of listeners) { try { fn(kind); } catch {} } }
+// Another tab changed the same lists.
+if (typeof window !== "undefined") window.addEventListener("storage", (e) => { if (e.key && Object.values(LS).includes(e.key)) changed("storage"); });
+
 export const local = {
   feedback: () => lsGet(LS.feedback, {}),
-  setFeedback(id, v) { const f = local.feedback(); if (v) f[id] = v; else delete f[id]; lsSet(LS.feedback, f); },
+  setFeedback(id, v) { const f = local.feedback(); if (v) f[id] = v; else delete f[id]; lsSet(LS.feedback, f); changed("feedback"); },
+  resetFeedback() { lsSet(LS.feedback, {}); changed("feedback"); },
   watched: () => lsGet(LS.watched, []),
   markWatched(m) {
     const w = new Set(local.watched()); w.add(m.id); lsSet(LS.watched, [...w]);
     // Also add to the vending machine's Ticket Stubs so its Surprise Me skips it.
     const stubs = lsGet(LS.machineWatched, []);
     if (!stubs.some((s) => s.id === m.id)) { stubs.push({ id: m.id, title: m.title, poster: m.poster ? "https://image.tmdb.org/t/p/w500" + m.poster : null, rating: null }); lsSet(LS.machineWatched, stubs); }
+    changed("watched");
   },
-  unmarkWatched(id) { lsSet(LS.watched, local.watched().filter((x) => x !== id)); },
+  unmarkWatched(id) { lsSet(LS.watched, local.watched().filter((x) => x !== id)); changed("watched"); },
   watchlist: () => lsGet(LS.watchlist, []),
-  addWatchlist(m) { const l = local.watchlist(); if (!l.some((x) => x.id === m.id)) { l.push({ id: m.id, title: m.title, year: m.year, poster: m.poster, addedAt: new Date().toISOString() }); lsSet(LS.watchlist, l); } },
-  removeWatchlist(id) { lsSet(LS.watchlist, local.watchlist().filter((x) => x.id !== id)); },
+  addWatchlist(m) { const l = local.watchlist(); if (!l.some((x) => x.id === m.id)) { l.push({ id: m.id, title: m.title, year: m.year, poster: m.poster, addedAt: new Date().toISOString() }); lsSet(LS.watchlist, l); changed("watchlist"); } },
+  removeWatchlist(id) { lsSet(LS.watchlist, local.watchlist().filter((x) => x.id !== id)); changed("watchlist"); },
   favorites: () => lsGet(LS.favorites, []),
-  toggleFavorite(key) { const f = local.favorites(); const i = f.indexOf(key); if (i >= 0) f.splice(i, 1); else f.push(key); lsSet(LS.favorites, f); return i < 0; },
+  toggleFavorite(key) { const f = local.favorites(); const i = f.indexOf(key); if (i >= 0) f.splice(i, 1); else f.push(key); lsSet(LS.favorites, f); changed("favorites"); return i < 0; },
+  // What each pick list showed on earlier days (see lib/fatigue.js).
+  history: () => lsGet(LS.pickHistory, {}),
+  setHistory(h) { lsSet(LS.pickHistory, h); },
   eggsOn: () => !lsGet(LS.eggs, false),
   setEggs(on) { lsSet(LS.eggs, !on); },
   // Puts a film in the first empty slot of the vending machine.

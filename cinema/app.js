@@ -4,21 +4,23 @@
    Picks, Trophies, (secret) Projection Booth, Box Office.
    ========================================================= */
 import { buildLibrary, applyFilters, filterOptions, overview, genreStats, directorStats, actorStats, runtimeStats, timeStats, decadeStats, worldStats, rewatchStats, ratingDistribution, topBottom, contrarian } from "./lib/stats.js";
-import { tasteProfile, MIN_RATED_FOR_PROFILE } from "./lib/taste.js";
+import { tasteProfile, localEvidence, summarizeTaste, MIN_RATED_FOR_PROFILE } from "./lib/taste.js";
 import { recommend, buildProfile, wildcard, MODES } from "./lib/recommend.js";
+import { dataVersion, localVersion, profileDataQuality, VersionedMemo, loadSnapshot, saveSnapshot, syncAdvanced } from "./lib/refresh.js";
+import { localDay, recordShown } from "./lib/fatigue.js";
 import { evaluateAchievements, boothUnlocked } from "./lib/achievements.js";
-import { posterUrl } from "./lib/meta.js";
+import { posterUrl, POSTER_BASE } from "./lib/meta.js";
 import { parseLetterboxdExport, exportFileKind } from "./lib/csv.js";
 import { readZip, browserInflateRaw } from "./lib/zip.js";
 import { letterboxdFilmUrl, plural } from "./lib/util.js";
-import { loadData, loadConfig, local, hasToken, setToken, dispatchSync, latestRun, uploadImport, lsGet, lsSet, LS } from "./ui/data.js";
+import { loadData, loadConfig, fetchStatus, onLocalChange, local, hasToken, setToken, dispatchSync, latestRun, uploadImport, lsGet, lsSet, LS } from "./ui/data.js";
 import { hbars, divergingBars, columns, axisDial, starsHtml, esc, fmt1 } from "./ui/charts.js";
 import { stubby, professor, professorMood, popcornMachine, reelLoader, badge, boothDoor, ticketSvg } from "./ui/art.js";
 import { initEggs, usher, maybeIntertitle, flyTicket } from "./ui/eggs.js";
 
 const $ = (s, el) => (el || document).querySelector(s);
 const view = $("#view");
-const state = { data: null, lib: null, filters: lsGet(LS.filters, {}), drills: {}, profileKey: null, profile: null, picksSeed: Date.now(), error: null };
+const state = { data: null, lib: null, filters: lsGet(LS.filters, {}), drills: {}, picksSeed: Date.now(), error: null, dataV: "none", memo: new VersionedMemo(), computedAt: {}, renderedKey: null, snapshot: null };
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -57,13 +59,96 @@ function section(title, body, o) {
   return `<section class="panel${o && o.cls ? " " + o.cls : ""}"${o && o.id ? ` id="${o.id}"` : ""}><h3 class="panel-title"><span>${title}</span></h3>${o && o.note ? `<p class="panel-note">${o.note}</p>` : ""}${body}</section>`;
 }
 
+/* ---------- Taste & picks, recalculated only when their inputs change ---------- */
+
+// This device's signals. Hall of Fame entries are film keys ("title|year").
+function signals() {
+  return { favorites: local.favorites(), feedback: local.feedback(), watched: local.watched(), watchlist: local.watchlist().map((x) => x.id) };
+}
+// (synced data version) | (local signals version): any change = recompute.
+function versionKey() { return state.dataV + "|" + localVersion(signals()); }
+
 function getProfile() {
-  const key = JSON.stringify([local.feedback(), local.favorites()]);
-  if (state.profileKey !== key || !state.profile) {
-    state.profile = buildProfile(state.lib, { feedback: local.feedback(), favorites: local.favorites().filter((k) => typeof k === "number"), meta: state.data.meta });
-    state.profileKey = key;
-  }
-  return state.profile;
+  return state.memo.get("profile", versionKey(), () => buildProfile(state.lib, { feedback: local.feedback(), favorites: local.favorites(), meta: state.data.meta }));
+}
+
+function getTaste() {
+  const key = versionKey();
+  return state.memo.get("taste", key, () => {
+    const sig = signals();
+    const p = tasteProfile(state.lib, { extraRated: localEvidence(state.lib, { ...sig, meta: state.data.meta }) });
+    state.computedAt.taste = new Date().toISOString();
+    if (p.enough) {
+      const prev = loadSnapshot(localStorage);
+      const res = saveSnapshot(localStorage, { version: state.dataV, local: localVersion(sig), computedAt: state.computedAt.taste, syncedAt: state.data.status.lastSuccessAt || null, summary: summarizeTaste(p) }, profileDataQuality(state.lib, prev && prev.summary));
+      if (res.saved) state.snapshot = loadSnapshot(localStorage);
+    }
+    return p;
+  });
+}
+
+function getPicks(mode, opts) {
+  const today = localDay();
+  const key = versionKey() + "|" + today + (mode === "random" ? "|" + state.picksSeed : "");
+  return state.memo.get(`picks:${mode}:${opts.includeWatchlist ? 1 : 0}${opts.includeWatched ? 1 : 0}`, key, () => {
+    const res = recommend(state.lib, state.data.candidates, state.data.meta, { mode, limit: mode === "random" ? 1 : 12, profile: getProfile(), favorites: local.favorites(), feedback: local.feedback(), localWatched: local.watched(), watchlistIds: [...watchlistIds()], localWatchlist: local.watchlist().map((x) => x.id), includeWatchlist: opts.includeWatchlist, includeWatched: opts.includeWatched, seed: state.picksSeed, history: local.history(), today, peopleInfo: (state.data.people && state.data.people.discover) || {} });
+    // Remember what this list showed, so tomorrow's list moves on.
+    if (mode !== "random") {
+      const list = mode;
+      const ids = res.people ? res.people.map((p) => p.id) : res.items.map((x) => x.id);
+      local.setHistory(recordShown(local.history(), list, ids, today));
+    }
+    return res;
+  });
+}
+
+// Re-render the current view in place (no scroll jump) when its inputs
+// changed: a Hall of Fame / feedback / watched change, or a new sync.
+let rerenderT = null;
+function scheduleRerender() {
+  clearTimeout(rerenderT);
+  rerenderT = setTimeout(() => {
+    if (!state.lib || state.renderedKey === versionKey()) return;
+    const y = window.scrollY;
+    route({ keepScroll: true });
+    window.scrollTo({ top: y });
+  }, 150);
+}
+onLocalChange(scheduleRerender);
+
+// New data from the sync job, without reloading the page: a cheap
+// status.json check every few minutes and whenever the tab comes back.
+let lastCheck = 0;
+async function checkForSync(force) {
+  if (!state.data || !state.data.connected || state.syncing) return;
+  if (!force && (document.hidden || Date.now() - lastCheck < 60000)) return;
+  lastCheck = Date.now();
+  try {
+    const st = await fetchStatus();
+    if (!syncAdvanced(state.statusSeen || state.data.status, st)) return;
+    // Look at each new status once, even if its data turns out unusable.
+    state.statusSeen = st;
+    state.syncing = true;
+    const data = await loadData(true);
+    if (!data.connected || !data.db) return;
+    const lib = buildLibrary(data.db, data.meta);
+    const q = profileDataQuality(lib, state.snapshot && state.snapshot.summary);
+    if (!q.ok) return; // keep showing the last good data and profile
+    applyData(data, lib);
+    renderNav((location.hash.replace(/^#/, "") || "lobby").split("/")[0]);
+    scheduleRerender();
+    usher.say("Fresh reels from the sync - your taste profile and picks are updated.", "cheer");
+  } catch { /* offline or rate-limited: try again later */ } finally { state.syncing = false; }
+}
+setInterval(() => checkForSync(false), 5 * 60000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) checkForSync(false); });
+
+function applyData(data, lib) {
+  state.data = data;
+  state.lib = lib;
+  const v = dataVersion(data.db, data.meta, data.candidatesInfo);
+  if (v !== state.dataV) state.memo.clear();
+  state.dataV = v;
 }
 
 /* ---------- Shell ---------- */
@@ -84,11 +169,11 @@ function renderNav(active) {
 async function boot(bust) {
   view.innerHTML = reelLoader("Threading the projector…");
   try {
-    state.data = await loadData(bust);
+    state.snapshot = loadSnapshot(localStorage);
+    const data = await loadData(bust);
     state.error = null;
-    if (state.data.connected && state.data.db) state.lib = buildLibrary(state.data.db, state.data.meta);
-    else state.lib = null;
-    state.profile = null;
+    if (data.connected && data.db) applyData(data, buildLibrary(data.db, data.meta));
+    else { state.data = data; state.lib = null; }
   } catch (e) {
     state.error = e;
     state.data = { connected: false, cfg: await loadConfig().catch(() => ({})) };
@@ -97,13 +182,15 @@ async function boot(bust) {
   checkNewAchievements();
 }
 
-function route() {
+function route(o) {
   const [name, sub] = (location.hash.replace(/^#/, "") || "lobby").split("/");
   const tab = TABS.some(([id]) => id === name) ? name : name === "booth" ? "trophies" : "lobby";
   renderNav(tab);
   state.drills = {};
-  window.scrollTo({ top: 0 });
+  if (!(o && o.keepScroll)) window.scrollTo({ top: 0 });
+  state.renderedKey = state.lib ? versionKey() : null;
   if (name === "box") return renderBox();
+  if (!state.lib && name === "taste" && state.snapshot) return renderTasteSnapshot(state.snapshot.summary, `The film vault couldn't be reached, so this is your taste profile as last saved on this device (${when(state.snapshot.computedAt)}).`);
   if (!state.lib) return renderDisconnected();
   if (name === "stats") renderStats(sub || "genres");
   else if (name === "taste") renderTaste();
@@ -232,7 +319,7 @@ function renderStats(sub) {
       return { pid, name: p.name, of: fl.length, got: fl.filter((x) => seen.has(x.id)).length };
     }).filter((x) => x.of >= 3).sort((a, b) => b.got / b.of - a.got / a.of || b.got - a.got).slice(0, 10);
     let unexplored = [];
-    try { unexplored = recommend(state.lib, state.data.candidates, state.data.meta, { mode: "directors", limit: 8, profile: getProfile(), watchlistIds: [...watchlistIds()], localWatched: local.watched(), feedback: local.feedback() }).items; } catch { unexplored = []; }
+    try { unexplored = state.memo.get("unexplored", versionKey(), () => recommend(state.lib, state.data.candidates, state.data.meta, { mode: "directors", limit: 8, profile: getProfile(), watchlistIds: [...watchlistIds()], localWatched: local.watched(), feedback: local.feedback(), peopleInfo: (state.data.people && state.data.people.discover) || {} }).items); } catch { unexplored = []; }
     body = `<div class="grid2">
       ${section("Most Watched Directors", hbars(d.mostWatched.slice(0, 12).map((x) => ({ label: x.label, value: x.count, sub: x.avg ? fmt1(x.avg) + "★ avg" : "", films: x.films })), { drill: "dMost" }), { note: `${num(d.explored)} directors explored.` })}
       ${section("Highest-Rated Directors", hbars(d.highest.slice(0, 12).map((x) => ({ label: x.label, value: x.avg, sub: `${x.rated} rated`, films: x.films })), { drill: "dHi", format: (v) => fmt1(v) + "★", max: 5, empty: "Directors need 2+ rated films." }))}
@@ -240,7 +327,7 @@ function renderStats(sub) {
       ${section("Most Consistent", hbars(d.consistent.slice(0, 8).map((x) => ({ label: x.label, value: x.std, sub: `${fmt1(x.avg)}★ avg over ${x.rated}`, films: x.films })), { drill: "dCons", format: (v) => "±" + v.toFixed(2), tone: "cool", empty: "Needs directors with 3+ rated films." }), { note: "Smallest spread between your ratings of their films." })}
       ${section("Filmography Progress", completion.length ? `<ul class="progress-list">${completion.map((c) => `<li><span>${esc(c.name)}</span><span class="pbar"><span style="--w:${(c.got / c.of * 100).toFixed(0)}%"></span></span><span>${c.got}/${c.of}</span></li>`).join("")}</ul>` : `<p class="empty-note">Filmographies arrive with the next sync.</p>`, { note: "Feature films per TMDB (titles with very few votes are left out)." })}
     </div>
-    ${section("Directors You Haven't Explored", unexplored.length ? `<div class="rec-mini">${unexplored.map((r) => `<a href="#picks/directors" class="mini-card">${poster(r.meta, "w154")}<strong>${esc(r.meta.directors[0].name)}</strong><small>Start with ${esc(r.meta.title)} (${r.meta.year || "?"})</small></a>`).join("")}</div>` : `<p class="empty-note">Suggestions appear once recommendations have synced.</p>`, { note: "Directors with no films in your history whose work matches your taste." })}`;
+    ${section("Directors You Haven't Explored", unexplored.length ? `<div class="rec-mini">${unexplored.map((r) => `<a href="#picks/directors" class="mini-card">${r.person.info && r.person.info.profile ? personPhoto(r.person.info, "w185", r.person.name) : poster(r.meta, "w154")}<strong>${esc(r.person.name)}</strong><small>Start with ${esc(r.meta.title)} (${r.meta.year || "?"})</small></a>`).join("")}</div>` : `<p class="empty-note">Suggestions appear once recommendations have synced.</p>`, { note: "Directors with no films in your history whose work matches your taste." })}`;
   } else if (sub === "actors") {
     const a = actorStats(lib);
     drill("aMost", "Featuring", a.mostWatched);
@@ -336,7 +423,14 @@ function renderStats(sub) {
 /* ---------- Taste ---------- */
 
 function renderTaste() {
-  const p = tasteProfile(state.lib);
+  // Incomplete data (e.g. a sync that hasn't finished describing films)
+  // shows the last good profile instead of a misleading one.
+  const q = profileDataQuality(state.lib, state.snapshot && state.snapshot.summary);
+  const saved = state.data.taste && state.data.taste.summary && state.data.taste.summary.enough ? state.data.taste : state.snapshot;
+  if (!q.ok && saved) return renderTasteSnapshot(saved.summary, `Your library is still being filled in (${q.reason}), so this is the last complete profile, from ${when(saved.computedAt)}.`);
+  const p = getTaste();
+  const sig = signals();
+  const nFav = (sig.favorites || []).length, nFb = Object.values(sig.feedback || {}).filter(Boolean).length;
   if (!p.enough) {
     view.innerHTML = `<h2 class="view-title">Your Taste</h2><div class="empty-house small"><div class="empty-art">${professor("sleepy")}</div><div class="empty-copy"><p>The Professor needs at least ${MIN_RATED_FOR_PROFILE} rated films to read your taste. You have ${p.rated} so far.</p></div></div>`;
     return;
@@ -358,7 +452,8 @@ function renderTaste() {
     <div class="tp-body">
       <p class="tp-kicker">Tonight's patron is</p>
       <h3 class="tp-name">${esc(p.archetype)}</h3>
-      <p class="tp-sub">Read from ${plural(p.rated, "rated film")} and ${plural(state.lib.viewings.filter((v) => v.review).length, "review")}. It changes as you watch more.</p>
+      <p class="tp-sub">Read from ${plural(p.rated, "rated film")} and ${plural(state.lib.viewings.filter((v) => v.review).length, "review")}${nFav || nFb ? `, plus ${[nFav ? plural(nFav, "Hall of Fame film") : "", nFb ? plural(nFb, "pick rating") : ""].filter(Boolean).join(" and ")}` : ""}. It changes as you watch more.</p>
+      <p class="tp-sub tp-fresh">Recalculated ${ago(state.computedAt.taste)}${state.data.status.lastSuccessAt ? ` · data synced ${ago(state.data.status.lastSuccessAt)}` : ""}.</p>
     </div>
     <div class="tp-art">${professor(professorMood(p.mean))}</div>
   </div>
@@ -394,6 +489,32 @@ function renderTaste() {
   ${p.focus.length ? section("What You Write About", hbars(p.focus.map((t) => ({ label: t.topic, value: t.count, sub: t.avg ? `${fmt1(t.avg)}★ when you mention it` : "" }))), { note: "Films whose reviews mention each topic." }) : ""}`;
 }
 
+// The persisted (plain JSON) profile: shown when the live data can't be
+// used - offline, or a sync that left the library incomplete.
+function renderTasteSnapshot(t, note) {
+  const bars = (arr) => arr.filter((g) => g.avg !== null).map((g) => ({ label: g.label, value: g.avg, sub: `${g.rated} rated` }));
+  view.innerHTML = `<h2 class="view-title">Your Taste</h2>
+  <div class="ticket-profile">
+    <div class="tp-stub"><span>ADMIT</span><span>ONE</span></div>
+    <div class="tp-body">
+      <p class="tp-kicker">Tonight's patron is</p>
+      <h3 class="tp-name">${esc(t.archetype)}</h3>
+      <p class="tp-sub">Read from ${plural(t.rated, "rated film")}.</p>
+      <p class="tp-sub tp-fresh">${esc(note)}</p>
+    </div>
+    <div class="tp-art">${professor(professorMood(t.mean))}</div>
+  </div>
+  ${section("What I've Learned About You", `<ul class="learned">${t.notes.map((n) => `<li><p>${esc(n)}</p></li>`).join("")}</ul>`)}
+  <div class="grid2">
+    ${section("Genres You Love", divergingBars(bars(t.genresLoved), t.mean, { empty: "No genre stands out yet." }))}
+    ${section("Genres That Leave You Cold", divergingBars(bars(t.genresCold), t.mean, { empty: "Nothing you consistently dislike." }))}
+  </div><div class="grid2">
+    ${section("Directors You Trust", hbars(t.directors.map((d) => ({ label: d.label, value: d.avg, sub: `${d.rated} films` })), { format: (v) => fmt1(v) + "★", max: 5, empty: "Needs 2+ rated films per director." }))}
+    ${section("Actors You Follow", hbars(t.actors.map((d) => ({ label: d.label, value: d.avg, sub: `${d.rated} films` })), { format: (v) => fmt1(v) + "★", max: 5, empty: "Needs 3+ rated films per actor." }))}
+  </div>
+  ${t.subgenres.length ? section("Subgenres & Themes You Appreciate", `<div class="chips">${t.subgenres.map((s) => `<span class="chip-word">${esc(s.label)} <small>${fmt1(s.avg)}★ · ${s.rated}</small></span>`).join("")}</div>`) : ""}`;
+}
+
 /* ---------- Picks ---------- */
 
 function watchlistIds() {
@@ -419,7 +540,7 @@ function renderPicks(mode) {
   }
   let res;
   try {
-    res = recommend(state.lib, d.candidates, d.meta, { mode: modeInfo.id, limit: modeInfo.id === "random" ? 1 : 12, profile: getProfile(), feedback: local.feedback(), localWatched: local.watched(), watchlistIds: [...watchlistIds()], localWatchlist: local.watchlist().map((x) => x.id), includeWatchlist: opts.includeWatchlist, includeWatched: opts.includeWatched, seed: state.picksSeed });
+    res = getPicks(modeInfo.id, opts);
   } catch (e) {
     view.innerHTML = head + `<p class="err">Couldn't build picks: ${esc(e.message)}</p>`;
     return;
@@ -427,7 +548,8 @@ function renderPicks(mode) {
   const fb = local.feedback();
   const lw = new Set(local.watchlist().map((x) => x.id));
   const seenLocal = new Set(local.watched());
-  view.innerHTML = head + (res.items.length ? `<ol class="rec-list">${res.items.map((r, i) => recCard(r, i, fb, lw, seenLocal)).join("")}</ol>` : `<p class="empty-note big">Nothing in this aisle right now. Try another mode, or include your watchlist.</p>`) +
+  state.renderedKey = versionKey();
+  view.innerHTML = head + (res.items.length ? `<ol class="rec-list">${res.items.map((r, i) => (r.person ? personCard(r, i, fb, lw, seenLocal) : recCard(r, i, fb, lw, seenLocal))).join("")}</ol>` : `<p class="empty-note big">Nothing in this aisle right now. Try another mode, or include your watchlist.</p>`) +
     `<p class="panel-note picks-foot">Ranked from your ratings, reviews and feedback across ${num(d.candidates.length)} candidates gathered from TMDB on ${when(d.candidatesInfo.generatedAt)}. Likes and dislikes are remembered on this device. <button type="button" class="lucky" id="luckyPenny" title="A lucky penny…" aria-label="Completely random pick">¢</button></p>`;
   bindPickOpts(mode);
 }
@@ -451,6 +573,42 @@ function recCard(r, i, fb, lw, seenLocal) {
         <button type="button" data-act="watchlist" class="act${lw.has(m.id) ? " on" : ""}">${lw.has(m.id) ? "On watchlist" : "+ Watchlist"}</button>
         <button type="button" data-act="machine" class="act">Load into the machine</button>
         <a class="act" href="${lb}" target="_blank" rel="noopener">Open on Letterboxd ↗</a>
+      </div>
+    </div></li>`;
+}
+
+function personPhoto(info, size, alt) {
+  return info && info.profile ? `<img src="${POSTER_BASE}${size || "w185"}${info.profile}" alt="${esc(alt || info.name || "")}" loading="lazy" decoding="async">` : "";
+}
+
+// Director / Actor Discovery: the person is the pick; the buttons act on the
+// film that introduces them.
+function personCard(r, i, fb, lw, seenLocal) {
+  const p = r.person;
+  const m = r.meta;
+  const info = p.info || {};
+  const roleLabel = p.role === "director" ? "Director" : "Actor";
+  const v = fb[m.id] || 0;
+  const lb = letterboxdFilmUrl({ tmdbId: m.id });
+  const others = p.films.filter((x) => x.id !== m.id).slice(0, 3);
+  const known = (info.filmography || []).filter((x) => x.id !== m.id).slice(0, 5);
+  return `<li class="rec person" style="--i:${i}" data-id="${m.id}" data-person="${p.id}" data-role="${p.role}">
+    <div class="rec-poster">${personPhoto(info, "w342", p.name) || poster(m, "w342", m.title)}<span class="rec-rank">${i + 1}</span></div>
+    <div class="rec-body">
+      <h3>${esc(p.name)} <span class="role-tag">${roleLabel}</span></h3>
+      <p class="rec-meta">${info.born ? `Born ${info.born} · ` : ""}${plural(p.films.length, "unseen film")} that fit your taste${p.seenFilm ? ` · you've seen ${esc(p.seenFilm.title)}` : ""}</p>
+      ${info.bio ? `<p class="person-bio">${esc(info.bio)}</p>` : ""}
+      <ul class="reasons">${r.reasons.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
+      <p class="person-start"><strong>Start with ${esc(m.title)}</strong> <span class="yr">${m.year || ""}</span> <span class="score you" title="Predicted from your ratings">For you ≈ ${fmt1(r.predicted)}★</span>${m.voteAverage ? ` <span class="score tmdb">TMDB ${m.voteAverage.toFixed(1)}/10</span>` : ""}</p>
+      ${others.length ? `<p class="rec-meta">Then: ${others.map((x) => `${esc(x.meta.title)} (${x.meta.year || "?"})`).join(" · ")}</p>` : ""}
+      ${known.length ? `<p class="rec-meta">${p.role === "director" ? "Also directed" : "Also appears in"}: ${known.map((x) => `${esc(x.title)}${x.year ? ` (${x.year})` : ""}`).join(" · ")}</p>` : ""}
+      <div class="rec-actions">
+        <button type="button" data-act="like" class="act${v > 0 ? " on" : ""}" aria-pressed="${v > 0}">👍 More like this</button>
+        <button type="button" data-act="dislike" class="act${v < 0 ? " on" : ""}" aria-pressed="${v < 0}">👎 Not for me</button>
+        <button type="button" data-act="watched" class="act${seenLocal.has(m.id) ? " on" : ""}">✓ Watched it</button>
+        <button type="button" data-act="watchlist" class="act${lw.has(m.id) ? " on" : ""}">${lw.has(m.id) ? "On watchlist" : "+ Watchlist"}</button>
+        <a class="act" href="${lb}" target="_blank" rel="noopener">Film on Letterboxd ↗</a>
+        <a class="act" href="https://www.themoviedb.org/person/${p.id}" target="_blank" rel="noopener">${roleLabel} on TMDB ↗</a>
       </div>
     </div></li>`;
 }
@@ -608,7 +766,7 @@ function bindBox(cfg) {
   const ft = $("#forgetToken");
   if (ft) ft.onclick = () => { setToken(null); renderBox(); };
   const rf = $("#resetFb");
-  if (rf) rf.onclick = () => { lsSet(LS.feedback, {}); state.profile = null; renderBox(); };
+  if (rf) rf.onclick = () => { local.resetFeedback(); renderBox(); };
   const sw = $("#showWl");
   if (sw) sw.onclick = () => openDialog(`<h2>Added Here</h2><ul class="plain">${local.watchlist().map((w) => `<li>${esc(w.title)} ${w.year ? `(${w.year})` : ""} - <a href="${letterboxdFilmUrl({ tmdbId: w.id })}" target="_blank" rel="noopener">add on Letterboxd ↗</a> <button type="button" class="link" data-unwl="${w.id}">remove</button></li>`).join("")}</ul>`);
   $("#eggsToggle").onchange = (e) => { local.setEggs(e.target.checked); document.body.classList.toggle("eggs-off", !e.target.checked); };
@@ -702,7 +860,6 @@ function openFilm(key) {
     e.currentTarget.textContent = on ? "★ In the Hall of Fame" : "☆ Hall of Fame";
     e.currentTarget.setAttribute("aria-pressed", on);
     if (on) { flyTicket(e.currentTarget, f.title); usher.say(`${f.title} joins the Hall of Fame!`, "cheer"); }
-    state.profile = null;
   };
 }
 

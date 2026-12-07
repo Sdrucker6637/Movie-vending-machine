@@ -10,9 +10,15 @@
         (dedupe + edited ratings/reviews)
      3. matches films to TMDB and caches their metadata
      4. refreshes recommendation candidates
-     5. writes db.json, meta.json, candidates.json, people.json,
-        status.json into the data directory (the cinema-data
-        branch), which the workflow then commits.
+     5. fetches photos / bios / filmographies for the people
+        Director and Actor Discovery would suggest
+     6. recalculates the taste profile (taste.json) - only from a
+        successful run with complete data, so a failed sync keeps
+        the last good profile
+     7. writes db.json, meta.json, candidates.json, people.json,
+        taste.json, status.json into the data directory (the
+        cinema-data branch), which the workflow then commits.
+        Each file is written atomically (temp file + rename).
 
    Usage:
      node tools/cinema/sync.mjs --data <dir> [--repo <dir>]
@@ -31,7 +37,10 @@ import { slimMovie, pickSearchResult } from "../../cinema/lib/meta.js";
 import { readZip } from "../../cinema/lib/zip.js";
 import { hash } from "../../cinema/lib/util.js";
 import { createTmdb } from "./tmdb.mjs";
-import { gatherCandidates } from "./candidates.mjs";
+import { gatherCandidates, gatherDiscoveryPeople } from "./candidates.mjs";
+import { buildLibrary } from "../../cinema/lib/stats.js";
+import { tasteProfile, summarizeTaste } from "../../cinema/lib/taste.js";
+import { dataVersion, profileDataQuality } from "../../cinema/lib/refresh.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "../..");
@@ -45,7 +54,12 @@ function writeJson(file, data, pretty) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const next = JSON.stringify(data, null, pretty ? 1 : 0) + "\n";
   const prev = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
-  if (prev !== next) fs.writeFileSync(file, next);
+  if (prev !== next) {
+    // Atomic: an interrupted run never leaves a half-written file behind.
+    const tmp = file + ".tmp-" + process.pid;
+    fs.writeFileSync(tmp, next);
+    fs.renameSync(tmp, file);
+  }
   return prev !== next;
 }
 
@@ -223,6 +237,8 @@ export async function runSync(o) {
   const state = readJson(path.join(dataDir, "state.json"), { resolve: {}, processedImports: [] });
   let cand = readJson(path.join(dataDir, "candidates.json"), { generatedAt: null, candidates: [] });
   let people = readJson(path.join(dataDir, "people.json"), { directors: {} });
+  const prevTaste = readJson(path.join(dataDir, "taste.json"), null);
+  let taste = prevTaste;
   const before = JSON.stringify({ f: db.films, v: db.viewings, w: db.watchlist });
 
   const status = {
@@ -279,11 +295,19 @@ export async function runSync(o) {
       const enoughRated = Object.values(db.films).filter((f) => f.rating !== null && f.tmdbId && meta[f.tmdbId]).length >= 5;
       if (enoughRated && (o.refreshCandidates || old || changed || !cand.candidates.length || cand.pending)) {
         log("Gathering recommendation candidates…");
-        const g = await gatherCandidates(tmdb, db, meta, log);
-        const m = await fetchCandidateMeta(tmdb, g.candidates, meta, now, log);
-        cand = { generatedAt: now, candidates: g.candidates, seeds: g.seeds, pending: m.pending };
-        people = { generatedAt: now, ...g.people };
-        status.candidates = { count: g.candidates.length, described: g.candidates.filter((c) => meta[c.id]).length, pending: m.pending };
+        const g = await gatherCandidates(tmdb, db, meta, log, { now, previous: cand.candidates });
+        // A gather that hit errors and came back much smaller is incomplete:
+        // keep the previous pool rather than shrinking everyone's picks.
+        if (g.failures && cand.candidates.length >= 40 && g.candidates.length < cand.candidates.length * 0.5) {
+          status.warnings.push(`Recommendation refresh was incomplete (${g.failures} TMDB errors, ${g.candidates.length} candidates vs ${cand.candidates.length}); kept the previous picks.`);
+          log("  Incomplete candidate refresh - keeping the previous pool.");
+        } else {
+          const m = await fetchCandidateMeta(tmdb, g.candidates, meta, now, log);
+          cand = { generatedAt: now, candidates: g.candidates, seeds: g.seeds, pending: m.pending, retained: g.retained };
+          const discover = await gatherDiscoveryPeople(tmdb, db, meta, g.candidates, people.discover, now, log);
+          people = { generatedAt: now, ...g.people, discover: { directors: discover.directors, actors: discover.actors } };
+          status.candidates = { count: g.candidates.length, described: g.candidates.filter((c) => meta[c.id]).length, pending: m.pending, retained: g.retained, people: discover.fetched };
+        }
       } else if (cand.pending) {
         const m = await fetchCandidateMeta(tmdb, cand.candidates, meta, now, log);
         cand.pending = m.pending;
@@ -304,11 +328,41 @@ export async function runSync(o) {
   else status.lastSuccessAt = prevStatus.lastSuccessAt || null;
   status.counts = { ...dbCounts(db), meta: Object.keys(meta).length, candidates: cand.candidates.length };
   status.lastChangeAt = changed ? now : prevStatus.lastChangeAt || null;
+  status.candidatesAt = cand.generatedAt || null;
+
+  // 6. Taste profile. Recalculated after a successful run when the data it
+  // depends on changed; a failed run, or data that looks incomplete (few
+  // films described, or far fewer rated films than last time), keeps the
+  // previous taste.json.
+  // The profile depends on films, ratings and metadata - not on candidates.
+  const version = dataVersion(db, meta);
+  if (!status.ok) {
+    status.taste = { ok: false, kept: prevTaste ? prevTaste.computedAt : null, reason: "sync failed" };
+  } else if (prevTaste && prevTaste.version === version) {
+    status.taste = { ok: true, computedAt: prevTaste.computedAt, unchanged: true };
+  } else {
+    try {
+      const lib = buildLibrary(db, meta);
+      const quality = profileDataQuality(lib, prevTaste && prevTaste.summary);
+      const summary = summarizeTaste(tasteProfile(lib));
+      if (!quality.ok) status.taste = { ok: false, kept: prevTaste ? prevTaste.computedAt : null, reason: quality.reason };
+      else if (!summary || !summary.enough) status.taste = { ok: false, kept: prevTaste ? prevTaste.computedAt : null, reason: "not enough rated films yet" };
+      else {
+        taste = { version, computedAt: now, summary };
+        status.taste = { ok: true, computedAt: now };
+        log(`Taste profile: ${summary.archetype} (${summary.rated} rated films)`);
+      }
+    } catch (e) {
+      status.taste = { ok: false, kept: prevTaste ? prevTaste.computedAt : null, reason: e.message };
+      status.errors.push(`Taste profile: ${e.message}`);
+    }
+  }
 
   writeJson(path.join(dataDir, "db.json"), db);
   writeJson(path.join(dataDir, "meta.json"), meta);
   writeJson(path.join(dataDir, "candidates.json"), cand);
   writeJson(path.join(dataDir, "people.json"), people);
+  if (taste) writeJson(path.join(dataDir, "taste.json"), taste);
   writeJson(path.join(dataDir, "state.json"), state);
   writeJson(path.join(dataDir, "status.json"), status, true);
   return status;

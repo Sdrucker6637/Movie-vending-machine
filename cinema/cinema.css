@@ -543,3 +543,20 @@ body.eggs-off .popcorn-stand, body.eggs-off .lucky { display: none; }
 .term-reviews mark { background: var(--mustard); color: var(--ink); padding: 0 2px; border-radius: 2px; font-weight: 700; }
 .term-detail.dont .term-reviews mark { background: #cfe0df; }
 .back-term { margin: 0 0 8px; }
+
+/* Confidence: tentative terms (few reviews, or used on both sides). */
+.term-chip.tentative { border-style: dashed; box-shadow: none; opacity: .88; }
+.term-chip.tentative:hover, .term-chip.tentative:focus-visible { box-shadow: 2px 2px 0 var(--ink); opacity: 1; }
+.term-legend { margin: 8px 0 0; font-size: 12px; font-style: italic; display: flex; align-items: center; gap: 6px; }
+.term-swatch { display: inline-block; width: 22px; height: 12px; border: 1.5px dashed var(--ink); border-radius: 8px; }
+.term-sample { font-style: italic; }
+.term-basis { margin-top: -4px; font-size: 13px; }
+.term-tentative { font-family: var(--font-type); font-size: 11px; border: 1.5px dashed var(--ink); padding: 0 5px; border-radius: 8px; }
+/* Spoiler excerpts stay hidden until asked for, one at a time. */
+.spoiler-ex { margin: 6px 0 0; }
+.spoiler-ex summary { cursor: pointer; display: inline-block; font-family: var(--font-type); font-size: 12px; background: var(--ink); color: var(--paper-hi); padding: 3px 8px; border-radius: 3px; list-style: none; }
+.spoiler-ex summary::-webkit-details-marker { display: none; }
+.spoiler-ex summary:focus-visible { outline: 2px solid var(--red); outline-offset: 2px; }
+.spoiler-ex[open] summary { background: transparent; color: var(--ink); border: 1.5px dashed var(--ink); padding: 1.5px 6.5px; }
+.spoiler-ex .sp-open, .spoiler-ex[open] .sp-closed { display: none; }
+.spoiler-ex[open] .sp-open { display: inline; }

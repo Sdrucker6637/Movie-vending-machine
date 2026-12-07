@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { emptyDb, applyRss } from "../../../cinema/lib/db.js";
 import { slimMovie } from "../../../cinema/lib/meta.js";
 import { buildLibrary } from "../../../cinema/lib/stats.js";
-import { analyzeReviewLanguage, tokens } from "../../../cinema/lib/reviewlang.js";
+import { analyzeReviewLanguage, tokens, usePolarity, LANG_LIMITS } from "../../../cinema/lib/reviewlang.js";
 import { tasteProfile, summarizeTaste, summarizeWords } from "../../../cinema/lib/taste.js";
 import { dataVersion } from "../../../cinema/lib/refresh.js";
 import { detail } from "./helpers.mjs";
@@ -220,4 +220,100 @@ test("10. the taste profile carries the analysis and persists it", () => {
   assert.equal(summarizeWords(null), null);
   const note = p.notes.find((n) => n.kind === "words");
   if (note) assert.ok(p.words.raves.slice(0, 3).every((w) => note.text.includes(w.word)));
+});
+
+/* ---------- Context: intended qualities vs criticism ----------
+   Sentences below are taken verbatim from real reviews in the diary. */
+
+const REAL = [
+  // [sentence, term, expected polarity per use, why]
+  ["I think Robert Pattinson has some pretty decent range and plays awkward and uncomfortable well.", "awkward", [1], "an actor playing awkwardness well is praise of the acting"],
+  ["I think Robert Pattinson has some pretty decent range and plays awkward and uncomfortable well.", "uncomfortable", [1], "same, second adjective"],
+  ["I think conceptually, it’s interesting, and the acting is good, in that everyone plays like this awkward/unemotionalness well and it’s weird and unsettling, but it takes a long time to get used to.", "awkward", [1], "portrayal, with 'well'"],
+  ["The movie does a very good job of blending each scene into the next, so you really have no idea what is real and what is delusion, and it makes it genuinely uncomfortable.", "uncomfortable", [1], "an intended effect, achieved"],
+  ["This may be the trippiest movie I’ve ever watched, and certainly one of the most uncomfortable.", "uncomfortable", [0], "a description, not a complaint"],
+  ["The score is also fantastic and the film really depicts the battles as chaotic, dirty, grimy, and really shows the depravity of war.", "chaotic", [1], "depicting chaos is the point"],
+  ["The plots very simple in a good way.", "simple", [1], "'in a good way'"],
+  ["Very silly and stupid, but in a fun way.", "silly", [1], "'but in a fun way'"],
+  ["It’s very silly and campy.", "silly", [0], "describes the tone"],
+  ["The story in this one is very simple, and therefore very easy to digest.", "simple", [0], "description"],
+  ["So you have to be comfortable with a movie that moves slowly.", "slowly", [0], "description of pace"],
+  ["This movie is sad, and at times, very gross, but it’s captivating.", "sad", [0], "sadness isn't a flaw"],
+  ["The first 20 minutes are a little slow, but that’s a minor critique.", "slow", [-1], "hedged complaint"],
+  ["This movie does feel VERY long, and the beginning is a bit slow, but I would say around the 1/2 way mark it really kicks off.", "slow", [-1], "'a bit slow'"],
+  ["That being said, the relationship dynamic, especially with the age difference + marriage makes it a bit awkward.", "awkward", [-1], "'a bit awkward' is a criticism"],
+  ["I also feel like the movies a bit long personally, but not too long.", "long", [-1, 0], "'a bit long' vs 'not too long'"],
+  ["I think some of the story beats are a bit predictable.", "predictable", [-1], "criticism"],
+  ["I feel like the ending was also quite predictable", "predictable", [-1], "criticism"],
+  ["One thing is, It is a little confusing to determine if the dogs/humans can understand each other with the headpiece.", "confusing", [-1], "hedged complaint"],
+  ["I think this movies biggest strength is its pacing, where there’s not a second of scene that feels like filler or slow.", "slow", [0], "negated: not slow"],
+  ["The movie is so dark and bleak, deliberately bleak.", "bleak", [0, 1], "'deliberately bleak' is intended"],
+  ["Way too dark to follow the action.", "dark", [-1], "'too dark'"]
+];
+
+test("ambiguous words: described qualities vs criticised ones (real review sentences)", () => {
+  for (const [text, term, want, why] of REAL) assert.deepEqual(usePolarity(text, term), want, `${term}: ${why} - "${text}"`);
+});
+
+test("ambiguous words follow the context, on both sides", () => {
+  const rows = lopsided();
+  // Real reviews: The Drama (2.5★) and The Lobster (2.5★) praise awkward performances;
+  // Lost in Translation calls a dynamic "a bit awkward".
+  rows.push({ title: "The Drama", rating: 1.5, review: "I think Robert Pattinson has some pretty decent range and plays awkward and uncomfortable well. I feel like the ending was also quite predictable" });
+  rows.push({ title: "The Lobster", rating: 1.5, review: "I think conceptually, it’s interesting, and the acting is good, in that everyone plays like this awkward/unemotionalness well and it’s weird and unsettling, but it takes a long time to get used to." });
+  // Real reviews: an intended discomfort, and a slow start in loved films.
+  rows.push({ title: "Perfect Blue", rating: 5, review: "The movie does a very good job of blending each scene into the next, and it makes it genuinely uncomfortable. This may be the trippiest movie I’ve ever watched, and certainly one of the most uncomfortable." });
+  rows.push({ title: "Hamnet", rating: 5, review: "The first 20 minutes are a little slow, but that’s a minor critique." });
+  rows.push({ title: "Seven Samurai", rating: 5, review: "This movie does feel VERY long, and the beginning is a bit slow, but I would say around the 1/2 way mark it really kicks off." });
+  const all = analyzeReviewLanguage(makeLib(rows).lib, { minReviews: 1, maxSingles: 50, perList: 200 });
+  const pans = terms(all.pans), raves = terms(all.raves);
+  assert.ok(!pans.some((t) => /awkward|uncomfortable/.test(t)), `praised performances aren't complaints: ${pans}`);
+  assert.ok(!raves.some((t) => /\bslow\b/.test(t)), `a slow start is not why you loved a film: ${raves}`);
+  assert.ok(raves.includes("uncomfortable"), "an intended, praised discomfort counts as love language");
+  assert.ok(pans.includes("predictable"));
+  // Default limits: neither awkward nor slow surface anywhere.
+  const d = analyzeReviewLanguage(makeLib(rows).lib);
+  assert.ok(!terms(d.pans).concat(terms(d.raves)).some((t) => /awkward|\bslow\b/.test(t)));
+});
+
+/* ---------- Small samples ---------- */
+
+test("a small 'don't' sample is flagged and not padded with one-off words", () => {
+  const { lib } = makeLib(lopsided());
+  const w = analyzeReviewLanguage(lib);
+  assert.equal(LANG_LIMITS.maxSingles, 0);
+  assert.equal(w.smallLo, true, "3 below-average reviews is a small sample");
+  assert.equal(w.smallHi, true);
+  for (const t of [...w.raves, ...w.pans]) {
+    assert.ok(t.reviews >= 2, `${t.term} recurs (${t.reviews})`);
+    assert.equal(t.confidence, t.reviews >= 3 && t.specificity >= 0.7 ? "firm" : "tentative");
+    assert.ok(t.share > 0 && t.share <= 1);
+  }
+  // "stilted" appears in just one panned review: never shown.
+  assert.ok(!terms(w.pans).includes("stilted"));
+  assert.ok(w.pans.some((t) => t.confidence === "tentative"), "2-review terms are tentative");
+  // A larger side isn't flagged.
+  const big = lopsided();
+  for (let i = 0; i < 12; i++) big.push({ title: `Extra ${i}`, rating: 5, review: "Gripping and haunting." });
+  assert.equal(analyzeReviewLanguage(makeLib(big).lib).smallHi, false);
+});
+
+test("the persisted summary keeps confidence and sample-size flags", () => {
+  const s = summarizeTaste(tasteProfile(makeLib(lopsided()).lib));
+  assert.ok(s.words.raves.every((t) => ["firm", "tentative"].includes(t.confidence)));
+  assert.equal(s.words.smallLo, true);
+});
+
+/* ---------- Spoilers ---------- */
+
+test("excerpts from spoiler-tagged reviews are marked as spoilers", () => {
+  const rows = lopsided();
+  rows.push({ title: "Twisty", rating: 5, review: "Gripping all the way to the reveal that he was dead.", spoilers: true });
+  const g = analyzeReviewLanguage(makeLib(rows).lib).raves.find((t) => t.term === "gripping");
+  const o = g.occ.find((x) => x.title === "Twisty");
+  assert.equal(o.spoilers, true);
+  assert.ok(g.occ.filter((x) => x.title !== "Twisty").every((x) => x.spoilers === false));
+  // Persisted excerpts keep the flag too.
+  const s = summarizeTaste(tasteProfile(makeLib(rows).lib));
+  assert.equal(s.words.raves.find((t) => t.term === "gripping").occ.find((x) => x.title === "Twisty").spoilers, true);
 });

@@ -320,8 +320,8 @@ export function tasteProfile(lib, opts) {
 // 12) excerpts, so the clickable chips work from a saved profile too.
 export function summarizeWords(w) {
   if (!w) return null;
-  const t = (x) => ({ term: x.term, word: x.term, kind: x.kind, reviews: x.reviews, occurrences: x.occurrences, films: x.films, polarity: x.polarity, occ: x.occ.slice(0, 12) });
-  return { raves: (w.raves || []).map(t), pans: (w.pans || []).map(t), reviewsHi: w.reviewsHi, reviewsLo: w.reviewsLo, mean: w.mean, reviews: w.reviews };
+  const t = (x) => ({ term: x.term, word: x.term, kind: x.kind, reviews: x.reviews, occurrences: x.occurrences, films: x.films, polarity: x.polarity, confidence: x.confidence, share: x.share, occ: x.occ.slice(0, 12) });
+  return { raves: (w.raves || []).map(t), pans: (w.pans || []).map(t), reviewsHi: w.reviewsHi, reviewsLo: w.reviewsLo, smallHi: w.smallHi, smallLo: w.smallLo, mean: w.mean, reviews: w.reviews };
 }
 
 // A plain-JSON copy of a taste profile: what is persisted (taste.json from

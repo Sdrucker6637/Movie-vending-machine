@@ -495,15 +495,20 @@ function renderTaste() {
 function wordSections(w) {
   if (!w || Array.isArray(w)) return "";
   state.terms = { love: w.raves || [], dont: w.pans || [] };
+  state.termsN = { love: w.reviewsHi || 0, dont: w.reviewsLo || 0 };
   const avg = w.mean ? fmt1(w.mean) + "★" : "your";
-  const chips = (list, side) => `<div class="chips words term-chips${side === "dont" ? " cold" : ""}">${list.map((t, i) => `<button type="button" class="chip-btn term-chip ${t.kind === "phrase" ? "phrase" : "word"}" data-term="${side}:${i}" aria-haspopup="dialog" title="Used ${t.occurrences} time${t.occurrences === 1 ? "" : "s"} in ${t.reviews} review${t.reviews === 1 ? "" : "s"} - tap to read them">${t.kind === "phrase" ? `“${esc(t.term)}”` : esc(t.term)} <small>${t.reviews}</small></button>`).join("")}</div>`;
+  const chips = (list, side) => `<div class="chips words term-chips${side === "dont" ? " cold" : ""}">${list.map((t, i) => `<button type="button" class="chip-btn term-chip ${t.kind === "phrase" ? "phrase" : "word"}${t.confidence === "tentative" ? " tentative" : ""}" data-term="${side}:${i}" aria-haspopup="dialog" title="Used ${t.occurrences} time${t.occurrences === 1 ? "" : "s"} in ${t.reviews} review${t.reviews === 1 ? "" : "s"}${t.confidence === "tentative" ? " (tentative)" : ""} - tap to read them">${t.kind === "phrase" ? `“${esc(t.term)}”` : esc(t.term)} <small>${t.reviews}</small></button>`).join("")}</div>${legend(list)}`;
+  // Dashed chips: a pattern seen in only a couple of reviews.
+  const legend = (list) => list.some((t) => t.confidence === "tentative")
+    ? `<p class="term-legend"><span class="term-swatch" aria-hidden="true"></span> dashed = tentative: in only a couple of reviews, or used on both sides</p>` : "";
   const empty = (n, side) => n < 2
     ? `<p class="empty-note">${side === "love" ? `Only ${n} review${n === 1 ? "" : "s"} of films you rated above your average so far - write a few more and the Professor will read between the lines.` : `Only ${n} review${n === 1 ? "" : "s"} of films you rated below your average so far.`}</p>`
     : `<p class="empty-note">No descriptive word or phrase recurs across these ${n} reviews yet.</p>`;
   const tip = `<span class="term-tip">Tap a word to see the reviews it came from.</span>`;
+  const small = (n) => `<span class="term-sample">Only ${num(n)} reviews so far - read these as early signs.</span> `;
   return `<div class="grid2">
-    ${section("Words You Use When You Love a Film", w.raves && w.raves.length ? chips(w.raves, "love") : empty(w.reviewsHi || 0, "love"), { note: `From ${num(w.reviewsHi || 0)} reviews of films rated above your ${avg} average, counting only words you used in praise. ${w.raves && w.raves.length ? tip : ""}` })}
-    ${section("Words You Use When You Don't", w.pans && w.pans.length ? chips(w.pans, "dont") : empty(w.reviewsLo || 0, "dont"), { note: `From ${num(w.reviewsLo || 0)} reviews of films rated below your ${avg} average, counting only words you used critically. ${w.pans && w.pans.length ? tip : ""}` })}
+    ${section("Words You Use When You Love a Film", w.raves && w.raves.length ? chips(w.raves, "love") : empty(w.reviewsHi || 0, "love"), { note: `From ${num(w.reviewsHi || 0)} reviews of films rated above your ${avg} average, counting only words you used in praise. ${w.raves && w.raves.length && w.smallHi ? small(w.reviewsHi) : ""}${w.raves && w.raves.length ? tip : ""}` })}
+    ${section("Words You Use When You Don't", w.pans && w.pans.length ? chips(w.pans, "dont") : empty(w.reviewsLo || 0, "dont"), { note: `From ${num(w.reviewsLo || 0)} reviews of films rated below your ${avg} average, counting only words you used critically. ${w.pans && w.pans.length && w.smallLo ? small(w.reviewsLo) : ""}${w.pans && w.pans.length ? tip : ""}` })}
   </div>`;
 }
 
@@ -537,6 +542,7 @@ function openTerm(side, idx) {
   }
   const reviews = [...groups.values()].sort((a, b) => (side === "love" ? b.rating - a.rating : a.rating - b.rating) || String(b.date || "").localeCompare(String(a.date || "")));
   const shown = t.occ.length;
+  const sideN = state.termsN && state.termsN[side];
   const titleHtml = (r) => state.lib && state.lib.filmByKey.get(r.filmKey)
     ? `<button type="button" class="link film-link" data-film="${esc(r.filmKey)}" data-back-term="${side}:${idx}">${esc(r.title)}</button>`
     : `<strong>${esc(r.title)}</strong>`;
@@ -544,9 +550,12 @@ function openTerm(side, idx) {
     <p class="tp-kicker">${side === "love" ? "Words you use when you love a film" : "Words you use when you don't"}</p>
     <h2 class="term-title">“${esc(t.term)}”</h2>
     <p class="note">Used <strong>${plural(t.occurrences, "time")}</strong> in <strong>${plural(t.reviews, "review")}</strong> of ${plural(t.films, "film")}${shown < t.occurrences ? ` - showing ${shown}` : ""}.</p>
+    ${sideN ? `<p class="note term-basis">${t.reviews} of your ${sideN} ${side === "love" ? "above" : "below"}-average reviews${t.confidence === "tentative" ? ` · <span class="term-tentative">tentative</span>${t.reviews < 3 ? " - only a couple of reviews" : " - you use it on both sides"}` : ""}.</p>` : ""}
     <ul class="term-reviews">${reviews.map((r) => `<li>
       <p class="term-film">${titleHtml(r)} <span class="yr">${r.year || ""}</span> ${starsHtml(r.rating)}${r.date ? ` <small>${esc(r.date)}</small>` : ""}${r.spoilers ? ' <span class="spoiler-tag">spoilers</span>' : ""}${r.items.length > 1 ? ` <small>· ${r.items.length}×</small>` : ""}</p>
-      ${sameSentence(r.items).map((o) => `<blockquote>${markExcerpt(o)}</blockquote>`).join("")}
+      ${sameSentence(r.items).map((o) => r.spoilers
+        ? `<details class="spoiler-ex"><summary><span class="sp-closed">Spoiler - tap to reveal this excerpt</span><span class="sp-open">Spoiler - tap to hide</span></summary><blockquote>${markExcerpt(o)}</blockquote></details>`
+        : `<blockquote>${markExcerpt(o)}</blockquote>`).join("")}
     </li>`).join("")}</ul>
   </div>`);
 }
@@ -917,7 +926,7 @@ function openFilm(key) {
     ${m && m.overview ? `<p class="small">${esc(m.overview)}</p>` : ""}
     <div class="btn-row"><button type="button" class="btn-primary inline" id="favBtn" aria-pressed="${isFav}">${isFav ? "★ In the Hall of Fame" : "☆ Hall of Fame"}</button>${lb ? `<a class="btn-cancel inline" href="${lb}" target="_blank" rel="noopener">Letterboxd ↗</a>` : ""}</div></div></div>
     <h3 class="sub-h">Your Diary</h3>
-    ${f.viewings.length ? `<ul class="viewings">${[...f.viewings].reverse().map((v) => `<li><strong>${esc(v.date || "Undated")}</strong> ${starsHtml(v.rating)}${v.rewatch ? " · rewatch" : ""}${v.liked ? " · ♥" : ""}${v.edited ? ' · <em title="Changed after it was first synced">edited</em>' : ""}${v.review ? `<blockquote>${v.spoilers ? '<span class="spoiler-tag">spoilers</span> ' : ""}${esc(v.review).replace(/\n/g, "<br>")}</blockquote>` : ""}</li>`).join("")}</ul>` : `<p class="small">Marked as watched without a diary date.</p>`}`);
+    ${f.viewings.length ? `<ul class="viewings">${[...f.viewings].reverse().map((v) => `<li><strong>${esc(v.date || "Undated")}</strong> ${starsHtml(v.rating)}${v.rewatch ? " · rewatch" : ""}${v.liked ? " · ♥" : ""}${v.edited ? ' · <em title="Changed after it was first synced">edited</em>' : ""}${v.review ? (v.spoilers ? `<details class="spoiler-ex"><summary><span class="sp-closed">Spoilers - tap to reveal this review</span><span class="sp-open">Spoilers - tap to hide</span></summary><blockquote>${esc(v.review).replace(/\n/g, "<br>")}</blockquote></details>` : `<blockquote>${esc(v.review).replace(/\n/g, "<br>")}</blockquote>`) : ""}</li>`).join("")}</ul>` : `<p class="small">Marked as watched without a diary date.</p>`}`);
   $("#favBtn").onclick = (e) => {
     const on = local.toggleFavorite(f.key);
     e.currentTarget.textContent = on ? "★ In the Hall of Fame" : "☆ Hall of Fame";

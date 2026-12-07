@@ -56,6 +56,19 @@ for (const w of ["silly", "heavy", "slow", "long", "cold", "distant", "thin"]) P
 // about an aspect ("great performances", "bad writing").
 const GENERIC_EVAL = new Map([["good", 1], ["great", 1], ["nice", 1], ["decent", 0.6], ["solid", 0.8], ["strong", 0.8], ["fine", 0.4], ["best", 1], ["better", 0.5], ["top-notch", 1], ["bad", -1], ["worse", -0.8], ["worst", -1], ["poor", -1], ["weaker", -0.6]]);
 for (const [w, p] of GENERIC_EVAL) if (!POLARITY.has(w)) POLARITY.set(w, p);
+// Ambiguous descriptions: they name a quality the film may have on purpose
+// ("genuinely uncomfortable", "plays awkward well", "simple in a good way")
+// or be criticised for ("a bit slow", "too long"). They carry no polarity of
+// their own; the words around them decide (see contextModifier).
+export const AMBIGUOUS = new Set(`awkward uncomfortable uneasy dark darker bleak grim slow slower slow-paced slowly strange weird odd bizarre trippy surreal simple simplistic unsettling disturbing disturbed uncanny quiet sad melancholy depressing long lengthy silly campy cheesy goofy chaotic messy gross brutal violent heavy cold distant confusing cryptic ambiguous restrained minimal minimalist understated subdued raw ugly grimy dirty sparse`.split(/\s+/));
+for (const w of AMBIGUOUS) POLARITY.delete(w);
+// Context that turns an ambiguous (or negative-looking) word into praise or
+// into a complaint.
+const HEDGE = new Set(["too", "overly", "bit", "little", "tad", "somewhat", "excessively", "needlessly", "unnecessarily", "way"]);
+const PRAISE_ADV = new Set(["genuinely", "effectively", "deliciously", "wonderfully", "beautifully", "perfectly", "appropriately", "suitably", "delightfully", "brilliantly", "deliberately", "purposefully", "intentionally", "masterfully", "expertly", "fittingly", "gloriously", "refreshingly", "pleasantly", "satisfyingly", "properly"]);
+const PORTRAY = new Set(["play", "plays", "played", "playing", "portray", "portrays", "portrayed", "portraying", "capture", "captures", "captured", "capturing", "convey", "conveys", "conveyed", "conveying", "depict", "depicts", "depicted", "depicting", "nail", "nails", "nailed", "sell", "sells", "sold", "evoke", "evokes", "evoked", "embody", "embodies", "embodied"]);
+const GOOD_WAY = new Set(["good", "fun", "great", "best", "nice", "positive", "charming", "delightful", "endearing", "lovable", "loveable", "enjoyable", "entertaining", "satisfying"]);
+
 // Words that only describe when they're part of a phrase.
 const SOFT_POLAR = new Set(["slow", "long", "cold", "distant", "thin", "heavy", "intense", "tense", "emotional", "emotionally"]);
 
@@ -109,6 +122,8 @@ function occurrencePolarity(toks, i, j, termWords) {
     if (p) sum += negatedAt(k) ? -p : p;
   }
   const ctx = Math.abs(sum) < 0.5 ? 0 : Math.sign(sum);
+  const mod = contextModifier(toks, i, j, termWords, own, ctx);
+  if (mod !== null) return mod;
   if (own !== 0) {
     const eff = Math.sign(ownNeg !== negatedAt(i) ? -own : own);
     // The rest of the clause clearly says the opposite: ambiguous.
@@ -118,6 +133,37 @@ function occurrencePolarity(toks, i, j, termWords) {
   return ctx;
 }
 
+// Describing an intended quality vs criticising it. Returns a polarity, or
+// null when nothing in the context speaks to it.
+function contextModifier(toks, i, j, termWords, own, ctx) {
+  const ambiguous = termWords.some((w) => AMBIGUOUS.has(w));
+  if (!ambiguous && own >= 0) return null;
+  const sent = toks[i].sentence;
+  // "... in a good way", "... but in a fun way": praise, whatever the word.
+  for (let k = j; k + 3 < toks.length && toks[k].sentence === sent && k < j + 9; k++) {
+    if (toks[k].t === "in" && toks[k + 1].t === "a" && GOOD_WAY.has(toks[k + 2].t) && toks[k + 3].t === "way") return 1;
+  }
+  // Look back a few words within the clause (and across "and" / "/").
+  const before = [];
+  for (let k = i - 1; k >= Math.max(0, i - 4); k--) {
+    if (toks[k].sentence !== sent) break;
+    before.push(toks[k].t);
+  }
+  // An actor playing/portraying the quality: a description of the role, and
+  // praise only if the clause praises it ("plays awkward and uncomfortable well").
+  if (before.some((w) => PORTRAY.has(w))) {
+    for (let k = j; k < Math.min(toks.length, j + 4) && toks[k].sentence === sent; k++) if (toks[k].t === "well" || toks[k].t === "convincingly" || toks[k].t === "perfectly") return 1;
+    return Math.max(0, ctx);
+  }
+  if (!ambiguous) return null;
+  const near = before.slice(0, 3);
+  if (near.some((w) => PRAISE_ADV.has(w))) return 1;
+  const h = near.findIndex((w) => HEDGE.has(w));
+  // "not too long" is reassurance, not a complaint.
+  if (h >= 0) return before.slice(h + 1, h + 3).some(isNeg) ? 0 : -1;
+  return null;
+}
+
 /* ---------- Term rules ---------- */
 
 function descriptiveness(words) {
@@ -125,13 +171,13 @@ function descriptiveness(words) {
   const content = words.filter((w) => !STOP.has(w) && !isNeg(w));
   if (!content.length) return 0;
   const polar = content.some((w) => POLARITY.has(w) && !(SOFT_POLAR.has(w) && words.length === 1));
-  const adjLike = content.some((w) => (ADJ_SUFFIX.test(w) || ADJ_PREFIX.test(w)) && !GENERIC_ADJ.has(w) && w.length > 4);
+  const adjLike = content.some((w) => ((ADJ_SUFFIX.test(w) || ADJ_PREFIX.test(w)) && !GENERIC_ADJ.has(w) && w.length > 4) || AMBIGUOUS.has(w));
   const aspect = content.some((w) => ASPECTS.has(w));
   if (words.length === 1) {
     const w = words[0];
     if (FILLER.has(w) || STOP.has(w)) return 0;
     if (POLARITY.has(w) && !SOFT_POLAR.has(w)) return 1;
-    if (adjLike) return 0.7;
+    if (adjLike || AMBIGUOUS.has(w)) return 0.7;
     if (ASPECTS.has(w)) return 0.45;
     return 0;
   }
@@ -233,7 +279,13 @@ function excerpt(text, start, end) {
 
 /* ---------- Analysis ---------- */
 
-export const LANG_LIMITS = { perList: 12, minReviews: 2, maxSingles: 3, minSideReviews: 2, margin: 0.25 };
+// maxSingles: terms from a single review are not shown by default - one
+// review is an anecdote, not a habit, and padding a short list with them
+// would claim more than the data supports. firmReviews / firmSpecificity:
+// a term is "firm" when it recurs in at least that many reviews and is
+// mostly used on its own side; otherwise it is shown as "tentative".
+// smallSample: a side with fewer reviews than this is flagged as small.
+export const LANG_LIMITS = { perList: 12, minReviews: 2, maxSingles: 0, minSideReviews: 2, margin: 0.25, firmReviews: 3, firmSpecificity: 0.7, smallSample: 15 };
 
 // lib: buildLibrary() output. Returns { raves, pans, reviewsHi, reviewsLo,
 // mean, reviews } where each term is { term, word, kind, reviews, occurrences,
@@ -247,7 +299,7 @@ export function analyzeReviewLanguage(lib, opts) {
   // 3.49★ is neither).
   const side = (r) => (r.rating >= mu + o.margin ? "hi" : r.rating <= mu - o.margin ? "lo" : null);
   const nSide = { hi: corpus.filter((r) => side(r) === "hi").length, lo: corpus.filter((r) => side(r) === "lo").length };
-  const result = { raves: [], pans: [], reviewsHi: nSide.hi, reviewsLo: nSide.lo, mean: mu, reviews: corpus.length };
+  const result = { raves: [], pans: [], reviewsHi: nSide.hi, reviewsLo: nSide.lo, mean: mu, reviews: corpus.length, smallHi: nSide.hi < o.smallSample, smallLo: nSide.lo < o.smallSample };
   if (!corpus.length) return result;
 
   const toksByReview = corpus.map((r) => tokens(r.text));
@@ -322,8 +374,20 @@ export function analyzeReviewLanguage(lib, opts) {
     const kept = cands.filter((c) => !dropped.has(c));
     const multi = kept.filter((c) => c.reviews >= o.minReviews);
     const singles = multi.length < 6 ? kept.filter((c) => c.reviews < o.minReviews && c.strong).slice(0, o.maxSingles) : [];
-    const list = [...multi, ...singles].slice(0, o.perList).map(({ reviewIds, strong, words, ...t }) => ({ ...t, hi: s === "hi" ? t.reviews : 0, lo: s === "lo" ? t.reviews : 0, occ: t.occ.map(({ w, ...x }) => x) }));
+    const list = [...multi, ...singles].slice(0, o.perList).map(({ reviewIds, strong, words, ...t }) => ({ ...t, confidence: t.reviews >= o.firmReviews && t.specificity >= o.firmSpecificity ? "firm" : "tentative", share: Math.round((t.reviews / nSide[s]) * 100) / 100, hi: s === "hi" ? t.reviews : 0, lo: s === "lo" ? t.reviews : 0, occ: t.occ.map(({ w, ...x }) => x) }));
     result[s === "hi" ? "raves" : "pans"] = list;
   }
   return result;
+}
+
+// How each use of `term` (a word or phrase) in `text` reads in context:
+// 1 praise, -1 criticism, 0 neither. For tests and debugging.
+export function usePolarity(text, term) {
+  const toks = tokens(text);
+  const words = String(term).toLowerCase().split(/\s+/);
+  const out = [];
+  for (let i = 0; i + words.length <= toks.length; i++) {
+    if (words.every((w, k) => toks[i + k].t === w)) out.push(occurrencePolarity(toks, i, i + words.length, words));
+  }
+  return out;
 }

@@ -28,7 +28,10 @@ import { hash } from "./util.js";
 export function dataVersion(db, meta, candidatesInfo) {
   if (!db) return "none";
   const films = Object.values(db.films || {}).map((f) => `${f.key}:${f.rating ?? ""}:${f.liked ? 1 : 0}:${f.tmdbId || ""}:${f.tmdbId && meta && meta[f.tmdbId] ? 1 : 0}`).sort();
-  return hash(films.join("|") + `#${(db.viewings || []).length}#${(candidatesInfo && candidatesInfo.generatedAt) || ""}`);
+  // Diary entries: rating and review text (by hash), so an edited review or
+  // re-rated diary entry invalidates the review-language analysis too.
+  const views = (db.viewings || []).map((v) => `${v.id}:${v.rating ?? ""}:${v.reviewHash || ""}`).sort();
+  return hash(films.join("|") + "#" + views.join("|") + `#${(candidatesInfo && candidatesInfo.generatedAt) || ""}`);
 }
 
 export function localVersion(sig) {

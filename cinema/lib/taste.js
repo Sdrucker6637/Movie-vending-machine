@@ -15,6 +15,7 @@
    ========================================================= */
 import { mean, pearson, stdev, decadeOf } from "./util.js";
 import { groupStats, keyers, runtimeStats } from "./stats.js";
+import { analyzeReviewLanguage } from "./reviewlang.js";
 
 export const FAMILIES = ["genre", "keyword", "director", "actor", "decade", "country", "language", "runtimeBucket"];
 
@@ -149,45 +150,14 @@ function experimentalAxis(lib) {
 
 /* ---------- Review language ---------- */
 
-// Log-odds ratio with an informative Dirichlet prior (Monroe et al. 2008):
-// words that separate reviews of films you rated above vs below average.
+// The descriptive language of your reviews, split by whether you loved the
+// film or not - see reviewlang.js. (This replaced a log-odds word contrast
+// whose prior was far too weak for the lopsided review counts: with 32
+// loved vs 5 panned reviews no positive word could reach its threshold,
+// and generic words that turned up twice in the few low reviews looked
+// "negative".)
 export function reviewWords(lib) {
-  const mu = lib.mean ?? 3;
-  const hi = new Map(), lo = new Map(), all = new Map();
-  let nHi = 0, nLo = 0, reviewsHi = 0, reviewsLo = 0;
-  for (const f of lib.films) {
-    if (f.rating === null) continue;
-    for (const v of f.reviews) {
-      const toks = tokenize(v.review).filter((t) => !STOP.has(t) && t.length > 2);
-      const uniq = new Set(toks);
-      const target = f.rating >= mu + 0.5 ? hi : f.rating <= mu - 0.5 ? lo : null;
-      if (!target) continue;
-      if (target === hi) reviewsHi++; else reviewsLo++;
-      for (const t of uniq) {
-        target.set(t, (target.get(t) || 0) + 1);
-        all.set(t, (all.get(t) || 0) + 1);
-        if (target === hi) nHi++; else nLo++;
-      }
-    }
-  }
-  const a0 = [...all.values()].reduce((s, x) => s + x, 0) || 1;
-  const alpha = 10;
-  const rows = [];
-  for (const [w, cAll] of all) {
-    if (cAll < 3) continue;
-    const ai = alpha * cAll / a0;
-    const yh = hi.get(w) || 0, yl = lo.get(w) || 0;
-    const lh = Math.log((yh + ai) / (nHi + alpha - yh - ai));
-    const ll = Math.log((yl + ai) / (nLo + alpha - yl - ai));
-    const z = (lh - ll) / Math.sqrt(1 / (yh + ai) + 1 / (yl + ai));
-    rows.push({ word: w, hi: yh, lo: yl, z });
-  }
-  rows.sort((a, b) => b.z - a.z);
-  return {
-    raves: rows.filter((r) => r.z > 1 && r.hi >= 2).slice(0, 12),
-    pans: rows.filter((r) => r.z < -1 && r.lo >= 2).reverse().slice(0, 12),
-    reviewsHi, reviewsLo
-  };
+  return analyzeReviewLanguage(lib);
 }
 
 // What you write about, and how you rate films when you mention it.
@@ -346,6 +316,14 @@ export function tasteProfile(lib, opts) {
   };
 }
 
+// Review language for persisting: every term with its counts and (up to
+// 12) excerpts, so the clickable chips work from a saved profile too.
+export function summarizeWords(w) {
+  if (!w) return null;
+  const t = (x) => ({ term: x.term, word: x.term, kind: x.kind, reviews: x.reviews, occurrences: x.occurrences, films: x.films, polarity: x.polarity, occ: x.occ.slice(0, 12) });
+  return { raves: (w.raves || []).map(t), pans: (w.pans || []).map(t), reviewsHi: w.reviewsHi, reviewsLo: w.reviewsLo, mean: w.mean, reviews: w.reviews };
+}
+
 // A plain-JSON copy of a taste profile: what is persisted (taste.json from
 // the sync job, and this device's last snapshot) so the profile can be shown
 // again without recomputing, and compared between versions.
@@ -359,7 +337,7 @@ export function summarizeTaste(p) {
     directors: p.directors.map(g), actors: p.actors.map(g), decades: p.decades.map(g), countries: p.countries.map(g),
     axes: { emotionalComedic: pos(p.axes.emotionalComedic), characterPlot: pos(p.axes.characterPlot), experimental: pos(p.axes.experimental) },
     notes: p.notes.map((n) => n.text),
-    words: (p.words.raves || []).slice(0, 8).map((w) => w.word),
+    words: summarizeWords(p.words),
     evidence: p.evidence || 0
   };
 }

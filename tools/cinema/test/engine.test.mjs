@@ -89,8 +89,9 @@ test("taste profile explains itself with real films", () => {
   assert.ok(p.axes.emotionalComedic.position > 0, "emotional films rated higher than comedies");
   assert.ok(p.archetype.startsWith("The "));
   const w = reviewWords(lib);
-  assert.ok(w.raves.some((x) => ["moving", "heartbreaking", "performances"].includes(x.word)));
-  assert.ok(w.pans.some((x) => ["boring", "plot", "silly", "twist"].includes(x.word)));
+  // Words or the phrases that contain them ("heartbreaking performances", "boring plot").
+  assert.ok(w.raves.some((x) => x.term.split(" ").some((t) => ["moving", "heartbreaking", "performances"].includes(t))));
+  assert.ok(w.pans.some((x) => x.term.split(" ").some((t) => ["boring", "plot", "silly", "twist"].includes(t))));
 });
 
 test("taste profile asks for more data when there's too little", () => {

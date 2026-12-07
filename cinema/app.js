@@ -483,10 +483,72 @@ function renderTaste() {
     <tr><th>Typical TMDB votes</th><td>${num(c.popularity.hi)}</td><td>${num(c.popularity.lo)}</td></tr>
   </tbody></table>`, { note: "Love = rated 4★+ and well above your average; pan = 2.5★ or below and well below it." }) : ""}
   <div class="grid2">
-    ${section("Words You Use When You Love a Film", p.words.raves.length ? `<div class="chips words">${p.words.raves.map((w) => `<span class="chip-word">${esc(w.word)} <small>${w.hi}</small></span>`).join("")}</div>` : `<p class="empty-note">Write a few more reviews and the Professor will read between the lines.</p>`, { note: `From ${num(p.words.reviewsHi)} reviews of films rated above your average.` })}
-    ${section("Words You Use When You Don't", p.words.pans.length ? `<div class="chips words cold">${p.words.pans.map((w) => `<span class="chip-word">${esc(w.word)} <small>${w.lo}</small></span>`).join("")}</div>` : `<p class="empty-note">Not enough critical reviews yet.</p>`, { note: `From ${num(p.words.reviewsLo)} reviews of films rated below your average.` })}
+    ${wordSections(p.words)}
   </div>
   ${p.focus.length ? section("What You Write About", hbars(p.focus.map((t) => ({ label: t.topic, value: t.count, sub: t.avg ? `${fmt1(t.avg)}★ when you mention it` : "" }))), { note: "Films whose reviews mention each topic." }) : ""}`;
+}
+
+/* ---------- Review language: clickable words and phrases ---------- */
+
+// words: reviewWords() output (live) or its persisted summary. Each chip
+// opens the reviews it came from.
+function wordSections(w) {
+  if (!w || Array.isArray(w)) return "";
+  state.terms = { love: w.raves || [], dont: w.pans || [] };
+  const avg = w.mean ? fmt1(w.mean) + "★" : "your";
+  const chips = (list, side) => `<div class="chips words term-chips${side === "dont" ? " cold" : ""}">${list.map((t, i) => `<button type="button" class="chip-btn term-chip ${t.kind === "phrase" ? "phrase" : "word"}" data-term="${side}:${i}" aria-haspopup="dialog" title="Used ${t.occurrences} time${t.occurrences === 1 ? "" : "s"} in ${t.reviews} review${t.reviews === 1 ? "" : "s"} - tap to read them">${t.kind === "phrase" ? `“${esc(t.term)}”` : esc(t.term)} <small>${t.reviews}</small></button>`).join("")}</div>`;
+  const empty = (n, side) => n < 2
+    ? `<p class="empty-note">${side === "love" ? `Only ${n} review${n === 1 ? "" : "s"} of films you rated above your average so far - write a few more and the Professor will read between the lines.` : `Only ${n} review${n === 1 ? "" : "s"} of films you rated below your average so far.`}</p>`
+    : `<p class="empty-note">No descriptive word or phrase recurs across these ${n} reviews yet.</p>`;
+  const tip = `<span class="term-tip">Tap a word to see the reviews it came from.</span>`;
+  return `<div class="grid2">
+    ${section("Words You Use When You Love a Film", w.raves && w.raves.length ? chips(w.raves, "love") : empty(w.reviewsHi || 0, "love"), { note: `From ${num(w.reviewsHi || 0)} reviews of films rated above your ${avg} average, counting only words you used in praise. ${w.raves && w.raves.length ? tip : ""}` })}
+    ${section("Words You Use When You Don't", w.pans && w.pans.length ? chips(w.pans, "dont") : empty(w.reviewsLo || 0, "dont"), { note: `From ${num(w.reviewsLo || 0)} reviews of films rated below your ${avg} average, counting only words you used critically. ${w.pans && w.pans.length ? tip : ""}` })}
+  </div>`;
+}
+
+// o: { excerpt, marks: [[a, b], ...] } - every match in the excerpt highlighted.
+function markExcerpt(o) {
+  const t = o.excerpt || "";
+  const marks = (o.marks || [o.mark || [0, 0]]).slice().sort((x, y) => x[0] - y[0]);
+  let html = "", at = 0;
+  for (const [a, b] of marks) { if (a < at) continue; html += `${esc(t.slice(at, a))}<mark>${esc(t.slice(a, b))}</mark>`; at = b; }
+  return html + esc(t.slice(at));
+}
+
+// Matches in the same sentence share one excerpt.
+function sameSentence(items) {
+  const by = new Map();
+  for (const o of items) {
+    if (!by.has(o.excerpt)) by.set(o.excerpt, { excerpt: o.excerpt, marks: [] });
+    by.get(o.excerpt).marks.push(o.mark);
+  }
+  return [...by.values()];
+}
+
+function openTerm(side, idx) {
+  const t = state.terms && state.terms[side] && state.terms[side][idx];
+  if (!t) return;
+  // Group occurrences by review, keeping review order by rating.
+  const groups = new Map();
+  for (const o of t.occ) {
+    if (!groups.has(o.reviewId)) groups.set(o.reviewId, { ...o, items: [] });
+    groups.get(o.reviewId).items.push(o);
+  }
+  const reviews = [...groups.values()].sort((a, b) => (side === "love" ? b.rating - a.rating : a.rating - b.rating) || String(b.date || "").localeCompare(String(a.date || "")));
+  const shown = t.occ.length;
+  const titleHtml = (r) => state.lib && state.lib.filmByKey.get(r.filmKey)
+    ? `<button type="button" class="link film-link" data-film="${esc(r.filmKey)}" data-back-term="${side}:${idx}">${esc(r.title)}</button>`
+    : `<strong>${esc(r.title)}</strong>`;
+  openDialog(`<div class="term-detail ${side}">
+    <p class="tp-kicker">${side === "love" ? "Words you use when you love a film" : "Words you use when you don't"}</p>
+    <h2 class="term-title">“${esc(t.term)}”</h2>
+    <p class="note">Used <strong>${plural(t.occurrences, "time")}</strong> in <strong>${plural(t.reviews, "review")}</strong> of ${plural(t.films, "film")}${shown < t.occurrences ? ` - showing ${shown}` : ""}.</p>
+    <ul class="term-reviews">${reviews.map((r) => `<li>
+      <p class="term-film">${titleHtml(r)} <span class="yr">${r.year || ""}</span> ${starsHtml(r.rating)}${r.date ? ` <small>${esc(r.date)}</small>` : ""}${r.spoilers ? ' <span class="spoiler-tag">spoilers</span>' : ""}${r.items.length > 1 ? ` <small>· ${r.items.length}×</small>` : ""}</p>
+      ${sameSentence(r.items).map((o) => `<blockquote>${markExcerpt(o)}</blockquote>`).join("")}
+    </li>`).join("")}</ul>
+  </div>`);
 }
 
 // The persisted (plain JSON) profile: shown when the live data can't be
@@ -512,7 +574,8 @@ function renderTasteSnapshot(t, note) {
     ${section("Directors You Trust", hbars(t.directors.map((d) => ({ label: d.label, value: d.avg, sub: `${d.rated} films` })), { format: (v) => fmt1(v) + "★", max: 5, empty: "Needs 2+ rated films per director." }))}
     ${section("Actors You Follow", hbars(t.actors.map((d) => ({ label: d.label, value: d.avg, sub: `${d.rated} films` })), { format: (v) => fmt1(v) + "★", max: 5, empty: "Needs 3+ rated films per actor." }))}
   </div>
-  ${t.subgenres.length ? section("Subgenres & Themes You Appreciate", `<div class="chips">${t.subgenres.map((s) => `<span class="chip-word">${esc(s.label)} <small>${fmt1(s.avg)}★ · ${s.rated}</small></span>`).join("")}</div>`) : ""}`;
+  ${t.subgenres.length ? section("Subgenres & Themes You Appreciate", `<div class="chips">${t.subgenres.map((s) => `<span class="chip-word">${esc(s.label)} <small>${fmt1(s.avg)}★ · ${s.rated}</small></span>`).join("")}</div>`) : ""}
+  ${wordSections(t.words)}`;
 }
 
 /* ---------- Picks ---------- */
@@ -840,7 +903,7 @@ function openFilmList(title, keys) {
 }
 
 function openFilm(key) {
-  const f = state.lib.filmByKey.get(key);
+  const f = state.lib && state.lib.filmByKey.get(key);
   if (!f) return;
   const m = f.meta;
   const isFav = local.favorites().includes(f.key);
@@ -871,8 +934,19 @@ document.addEventListener("click", (e) => {
     if (row && row.films) openFilmList(`${reg.title} ${row.label}`.replace(/: /, ": "), row.films);
     return;
   }
+  const term = e.target.closest("[data-term]");
+  if (term) { const [side, i] = term.dataset.term.split(":"); openTerm(side, Number(i)); return; }
   const f = e.target.closest("[data-film]");
-  if (f) { openFilm(f.dataset.film); return; }
+  if (f) {
+    openFilm(f.dataset.film);
+    // Came from a word's review list: offer the way back.
+    if (f.dataset.backTerm && state.terms) {
+      const [side, i] = f.dataset.backTerm.split(":");
+      const t = state.terms[side] && state.terms[side][Number(i)];
+      if (t) $("#dialogBody").insertAdjacentHTML("afterbegin", `<p class="back-term"><button type="button" class="link" data-term="${esc(f.dataset.backTerm)}">← Back to “${esc(t.term)}”</button></p>`);
+    }
+    return;
+  }
   const u = e.target.closest("[data-unwl]");
   if (u) { local.removeWatchlist(Number(u.dataset.unwl)); u.closest("li").remove(); }
 });

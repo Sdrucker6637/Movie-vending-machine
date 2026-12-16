@@ -1,18 +1,18 @@
 {
  "user": "sdrucker66",
- "lastAttemptAt": "2026-12-15T14:05:17.599Z",
- "lastSuccessAt": "2026-12-15T14:05:17.599Z",
+ "lastAttemptAt": "2026-12-16T08:40:29.600Z",
+ "lastSuccessAt": "2026-12-16T08:40:29.600Z",
  "ok": true,
  "errors": [],
  "warnings": [],
  "rss": {
   "ok": true,
-  "at": "2026-12-15T14:05:17.599Z",
+  "at": "2026-12-16T08:40:29.600Z",
   "items": 50,
-  "added": 1,
+  "added": 0,
   "updated": 0,
-  "unchanged": 49,
-  "filmsAdded": 1,
+  "unchanged": 50,
+  "filmsAdded": 0,
   "edited": []
  },
  "import": null,
@@ -22,15 +22,9 @@
   "fetched": 0,
   "failed": 0,
   "pending": 0,
-  "requests": 281
+  "requests": 0
  },
- "candidates": {
-  "count": 2000,
-  "described": 2000,
-  "pending": 0,
-  "retained": 679,
-  "people": 3
- },
+ "candidates": null,
  "counts": {
   "films": 215,
   "viewings": 78,
@@ -46,6 +40,7 @@
  "candidatesAt": "2026-12-15T14:05:17.599Z",
  "taste": {
   "ok": true,
-  "computedAt": "2026-12-15T14:05:17.599Z"
+  "computedAt": "2026-12-15T14:05:17.599Z",
+  "unchanged": true
  }
 }

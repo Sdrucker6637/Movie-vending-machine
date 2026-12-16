@@ -1,17 +1,17 @@
 {
  "user": "sdrucker66",
- "lastAttemptAt": "2026-12-16T08:40:29.600Z",
- "lastSuccessAt": "2026-12-16T08:40:29.600Z",
+ "lastAttemptAt": "2026-12-16T21:11:32.318Z",
+ "lastSuccessAt": "2026-12-16T21:11:32.318Z",
  "ok": true,
  "errors": [],
  "warnings": [],
  "rss": {
   "ok": true,
-  "at": "2026-12-16T08:40:29.600Z",
-  "items": 50,
+  "at": "2026-12-16T21:11:32.318Z",
+  "items": 10,
   "added": 0,
   "updated": 0,
-  "unchanged": 50,
+  "unchanged": 10,
   "filmsAdded": 0,
   "edited": []
  },

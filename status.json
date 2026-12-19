@@ -1,18 +1,18 @@
 {
  "user": "sdrucker66",
- "lastAttemptAt": "2026-12-18T22:08:24.574Z",
- "lastSuccessAt": "2026-12-18T22:08:24.574Z",
+ "lastAttemptAt": "2026-12-19T05:24:26.898Z",
+ "lastSuccessAt": "2026-12-19T05:24:26.898Z",
  "ok": true,
  "errors": [],
  "warnings": [],
  "rss": {
   "ok": true,
-  "at": "2026-12-18T22:08:24.574Z",
+  "at": "2026-12-19T05:24:26.898Z",
   "items": 10,
-  "added": 0,
+  "added": 1,
   "updated": 0,
-  "unchanged": 10,
-  "filmsAdded": 0,
+  "unchanged": 9,
+  "filmsAdded": 1,
   "edited": []
  },
  "import": null,
@@ -22,31 +22,30 @@
   "fetched": 0,
   "failed": 0,
   "pending": 0,
-  "requests": 319
+  "requests": 222
  },
  "candidates": {
   "count": 2000,
   "described": 2000,
   "pending": 0,
-  "retained": 655,
-  "people": 6
+  "retained": 661,
+  "people": 4
  },
  "counts": {
-  "films": 215,
-  "viewings": 78,
-  "reviews": 57,
-  "rated": 214,
+  "films": 216,
+  "viewings": 79,
+  "reviews": 58,
+  "rated": 215,
   "watchlist": 58,
-  "withTmdb": 215,
-  "meta": 2249,
+  "withTmdb": 216,
+  "meta": 2248,
   "candidates": 2000
  },
  "nextScheduledHint": "every 6 hours",
- "lastChangeAt": "2026-12-15T14:05:17.599Z",
- "candidatesAt": "2026-12-18T22:08:24.574Z",
+ "lastChangeAt": "2026-12-19T05:24:26.898Z",
+ "candidatesAt": "2026-12-19T05:24:26.898Z",
  "taste": {
   "ok": true,
-  "computedAt": "2026-12-15T14:05:17.599Z",
-  "unchanged": true
+  "computedAt": "2026-12-19T05:24:26.898Z"
  }
 }

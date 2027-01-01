@@ -16,6 +16,8 @@ import { letterboxdFilmUrl, plural } from "./lib/util.js";
 import { loadData, loadConfig, fetchStatus, onLocalChange, local, hasToken, setToken, dispatchSync, latestRun, uploadImport, lsGet, lsSet, LS } from "./ui/data.js";
 import { hbars, divergingBars, columns, axisDial, starsHtml, esc, fmt1 } from "./ui/charts.js";
 import { stubby, professor, professorMood, popcornMachine, reelLoader, badge, boothDoor, ticketSvg } from "./ui/art.js";
+import { buildWrapped, wrappedYears } from "./lib/wrapped.js";
+import { openStory, closeStory, storyYear } from "./ui/wrapped.js";
 import { initEggs, usher, maybeIntertitle, flyTicket } from "./ui/eggs.js";
 
 const $ = (s, el) => (el || document).querySelector(s);
@@ -153,7 +155,7 @@ function applyData(data, lib) {
 
 /* ---------- Shell ---------- */
 
-const TABS = [["lobby", "Lobby"], ["stats", "Statistics"], ["taste", "Taste"], ["picks", "Picks"], ["trophies", "Trophies"], ["box", "Box Office"]];
+const TABS = [["lobby", "Lobby"], ["stats", "Statistics"], ["taste", "Taste"], ["picks", "Picks"], ["trophies", "Trophies"], ["wrapped", "Wrapped"], ["box", "Box Office"]];
 
 function renderNav(active) {
   $("#cinemaNav").innerHTML = TABS.map(([id, label]) => `<a href="#${id}" class="tab${active === id ? " active" : ""}"${active === id ? ' aria-current="page"' : ""}>${label}</a>`).join("");
@@ -184,6 +186,7 @@ async function boot(bust) {
 
 function route(o) {
   const [name, sub] = (location.hash.replace(/^#/, "") || "lobby").split("/");
+  if (name !== "wrapped" || !state.lib) closeStory();
   const tab = TABS.some(([id]) => id === name) ? name : name === "booth" ? "trophies" : "lobby";
   renderNav(tab);
   state.drills = {};
@@ -197,6 +200,7 @@ function route(o) {
   else if (name === "picks") renderPicks(sub || "favorites");
   else if (name === "trophies") renderTrophies();
   else if (name === "booth") renderBooth();
+  else if (name === "wrapped") return renderWrapped(Number(sub) || null);
   else renderLobby();
   maybeIntertitle();
 }
@@ -250,7 +254,7 @@ function renderLobby() {
   const favFilms = favKeys.map((k) => lib.films.find((f) => f.key === k)).filter(Boolean);
   const g = genreStats(lib);
 
-  view.innerHTML = `
+  view.innerHTML = `${wrappedBanner()}
   <div class="lobby-top">
     <div class="tiles">${tiles.map(([label, value, sub], i) => `<div class="tile" style="--i:${i}"><span class="tile-label">${label}</span><span class="tile-value">${value}</span>${sub ? `<span class="tile-sub">${esc(sub)}</span>` : ""}</div>`).join("")}</div>
     <aside class="critic-card" aria-label="Professor Stars">
@@ -760,6 +764,27 @@ function renderBooth() {
     </div>
     ${section("Has Your Taste Got Tougher?", columns(years.map((y) => ({ ...y, short: "’" + y.label.slice(2), title: `${y.label}: ${y.count} rated viewings` })), { format: (v) => v.toFixed(1), allLabels: true }), { note: "Average rating of the diary entries you logged each year." })}
   </div>`;
+}
+
+/* ---------- Wrapped ---------- */
+
+// #wrapped lists the years; #wrapped/2026 plays that year's story over it.
+function renderWrapped(year) {
+  const years = wrappedYears(state.lib);
+  view.innerHTML = `<h2 class="view-title">Wrapped</h2>${years.length ? `<p class="filter-summary">A short picture about each of your years at the movies.</p><ul class="wr-bills">${years.map((y, i) => {
+    const w = buildWrapped(state.lib, y);
+    return `<li><a class="wr-bill" href="#wrapped/${y}" style="--i:${i}"><span class="wr-bill-year">${y}</span><span class="wr-bill-text"><strong>${esc(w.personality.name)}</strong><small>${plural(w.viewings, "film")} · ${num(w.hours)} hours</small></span><span class="wr-bill-play" aria-hidden="true">▶</span></a></li>`;
+  }).join("")}</ul>` : `<p class="empty-note big">A year needs at least five dated diary entries before it can be wrapped.</p>`}`;
+  if (!year) return closeStory();
+  if (storyYear() === year) return; // a background sync shouldn't restart the picture
+  const w = buildWrapped(state.lib, year);
+  if (!w) { closeStory(); history.replaceState(null, "", "#wrapped"); return; }
+  openStory(w, { years, onClose: () => { location.hash = "#lobby"; }, onYear: (y) => { location.hash = `#wrapped/${y}`; } });
+}
+
+function wrappedBanner() {
+  const y = wrappedYears(state.lib)[0];
+  return y ? `<a class="wr-banner" href="#wrapped/${y}"><span class="wr-banner-art" aria-hidden="true">${stubby("point")}</span><span class="wr-banner-text"><small>Now showing</small><strong>Your ${y} Wrapped</strong></span><span class="wr-bill-play" aria-hidden="true">▶</span></a>` : "";
 }
 
 /* ---------- Box Office ---------- */

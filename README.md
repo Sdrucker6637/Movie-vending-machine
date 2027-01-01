@@ -20,4 +20,6 @@ Some of the machine's hidden reactions include very short audio excerpts from fi
 - Lists remember what they showed on earlier days on this device (`cinema/lib/fatigue.js`): stable within a day, moving on from the next.
 - The taste profile and picks are recalculated only when their inputs change: a hash of the synced data and a hash of this device's Hall of Fame / 👍👎 / watched / watchlist (`cinema/lib/refresh.js`). An open page checks `status.json` every few minutes and on returning to the tab, and reloads only when a sync produced something new. Each successful sync writes `taste.json`. A failed sync, or data that looks incomplete, keeps the last good profile; this device also keeps its own last good snapshot for offline use.
 
+**Wrapped**: `#wrapped` lists every year with at least five dated diary entries, and `#wrapped/2026` plays that year as a tap-through story. The numbers come from `cinema/lib/wrapped.js`, the cards from `cinema/ui/wrapped.js`. Everything is worked out live from the synced diary, so a film logged late still counts; the current year appears in December.
+
 Tests: `node --test 'tools/cinema/test/*.test.mjs'`. Local sync: `node tools/cinema/sync.mjs --data <dir> [--import export.zip]`.
